@@ -382,6 +382,94 @@ export class Store {
     return insertedCount;
   }
 
+  /* ---------- Auditoría de inicios de sesión de Microsoft Entra ID ---------- */
+  private microsoftEncKey() { return createHash("sha256").update(Buffer.concat([this.signingKey, Buffer.from("microsoft-entra-refresh-v1")])).digest(); }
+
+  async createMicrosoftEntraOAuthState(state: string, actor: string) {
+    await this.db.query("delete from public.microsoft_entra_oauth_states where created_at < now() - interval '15 minutes'");
+    await this.db.query("insert into public.microsoft_entra_oauth_states (state_hash,created_by) values ($1,$2)", [sha256(state), actor]);
+  }
+
+  async consumeMicrosoftEntraOAuthState(state: string): Promise<string | null> {
+    const rows = await this.db.query("delete from public.microsoft_entra_oauth_states where state_hash=$1 and created_at > now() - interval '15 minutes' returning created_by", [sha256(state)]);
+    return rows[0]?.created_by ?? null;
+  }
+
+  async saveMicrosoftEntraConnection(upn: string, refreshToken: string, actor: string) {
+    const existing = (await this.db.query("select integration_id from public.microsoft_entra_connections where id=1"))[0];
+    let integrationId = existing?.integration_id as string | undefined;
+    if (!integrationId) {
+      const prior = (await this.db.query("select id from public.security_integrations where provider='microsoft' order by created_at desc limit 1"))[0];
+      integrationId = prior?.id as string | undefined;
+      if (integrationId) await this.db.query("update public.security_integrations set name=$2,enabled=true,updated_at=now() where id=$1", [integrationId, `Microsoft Entra ID (${upn})`]);
+      else {
+        integrationId = randomUUID();
+        const unusedSecret = newToken();
+        const encryptedUnusedSecret = encryptSecret(unusedSecret, this.integrationsEncKey());
+        await this.db.query("insert into public.security_integrations (id,name,provider,secret_enc,secret_last4,created_by) values ($1,$2,'microsoft',$3,$4,$5)",
+          [integrationId, `Microsoft Entra ID (${upn})`, encryptedUnusedSecret, unusedSecret.slice(-4), actor]);
+      }
+    }
+    const refreshEnc = encryptSecret(refreshToken, this.microsoftEncKey());
+    await this.db.query(`insert into public.microsoft_entra_connections (id,integration_id,admin_upn,refresh_token_enc,connected_by,last_sync_at,last_sync_error,updated_at)
+      values (1,$1,$2,$3,$4,null,null,now()) on conflict (id) do update set integration_id=excluded.integration_id,admin_upn=excluded.admin_upn,refresh_token_enc=excluded.refresh_token_enc,connected_by=excluded.connected_by,last_sync_at=null,last_sync_error=null,updated_at=now()`,
+      [integrationId, upn.toLowerCase(), refreshEnc, actor]);
+    await this.audit({ actor, role: "authorizer", action: "microsoft_entra:connected", payload: { upn: upn.toLowerCase() } });
+  }
+
+  async microsoftEntraStatus() {
+    const r = (await this.db.query("select admin_upn,last_sync_at,last_sync_error from public.microsoft_entra_connections where id=1"))[0];
+    return r ? { connected: true, upn: r.admin_upn, lastSyncAt: r.last_sync_at ? iso(r.last_sync_at) : null, lastSyncError: r.last_sync_error ?? null } : { connected: false, upn: null, lastSyncAt: null, lastSyncError: null };
+  }
+
+  async getMicrosoftEntraCredentials(): Promise<{ integrationId: string; upn: string; refreshToken: string } | null> {
+    const r = (await this.db.query("select integration_id,admin_upn,refresh_token_enc from public.microsoft_entra_connections where id=1"))[0];
+    if (!r) return null;
+    return { integrationId: r.integration_id, upn: r.admin_upn, refreshToken: decryptSecret(r.refresh_token_enc, this.microsoftEncKey()) };
+  }
+
+  async markMicrosoftEntraSync(integrationId: string, error: string | null) {
+    await this.db.query("update public.microsoft_entra_connections set last_sync_at=case when $2::text is null then now() else last_sync_at end,last_sync_error=$2,updated_at=now() where id=1 and integration_id=$1", [integrationId, error?.slice(0, 500) ?? null]);
+  }
+
+  async deleteMicrosoftEntraConnection() {
+    const r = (await this.db.query("delete from public.microsoft_entra_connections where id=1 returning integration_id,connected_by"))[0];
+    if (r) {
+      await this.db.query("update public.security_integrations set enabled=false,updated_at=now() where id=$1", [r.integration_id]);
+      await this.audit({ actor: r.connected_by, role: "authorizer", action: "microsoft_entra:disconnected", payload: {} });
+    }
+  }
+
+  async ingestMicrosoftEntraSignIns(integrationId: string, items: Array<{
+    id?: string; createdDateTime?: string; userPrincipalName?: string; userDisplayName?: string;
+    ipAddress?: string; appDisplayName?: string; clientAppUsed?: string; riskLevelDuringSignIn?: string; riskState?: string;
+    status?: { errorCode?: number; failureReason?: string; additionalDetails?: string };
+    location?: { city?: string; countryOrRegion?: string };
+  }>) {
+    let insertedCount = 0;
+    for (const item of items.slice(0, 1000)) {
+      const failed = !!item.status?.errorCode && item.status.errorCode !== 0;
+      const risky = item.riskLevelDuringSignIn && item.riskLevelDuringSignIn !== "none" || item.riskState === "atRisk" || item.riskState === "confirmedCompromised";
+      const severity = item.riskState === "confirmedCompromised" ? "critical" : risky ? "high" : failed ? "medium" : "info";
+      const title = item.riskState === "confirmedCompromised" ? "Cuenta comprometida confirmada (Microsoft Entra ID)"
+        : risky ? "Inicio de sesión riesgoso (Microsoft Entra ID)"
+        : failed ? "Intento de inicio de sesión fallido (Microsoft Entra ID)"
+        : "Inicio de sesión en Microsoft Entra ID";
+      const place = [item.location?.city, item.location?.countryOrRegion].filter(Boolean).join(", ");
+      const summary = `${item.appDisplayName ? `App: ${item.appDisplayName}. ` : ""}${item.ipAddress ? `IP ${item.ipAddress}` : ""}${place ? ` (${place})` : ""}${failed ? `. Error: ${item.status?.failureReason ?? item.status?.errorCode}` : ""}`.trim() || "Evento de inicio de sesión.";
+      const eventTime = item.createdDateTime && Number.isFinite(Date.parse(item.createdDateTime)) ? new Date(item.createdDateTime).toISOString() : new Date().toISOString();
+      const sourceId = sha256(item.id ?? `${item.userPrincipalName ?? ""}|${item.createdDateTime ?? ""}`);
+      const safeData = { source: "microsoft_entra_signins", appDisplayName: item.appDisplayName ?? null, clientAppUsed: item.clientAppUsed ?? null, ipAddress: item.ipAddress ?? null, riskLevel: item.riskLevelDuringSignIn ?? null, riskState: item.riskState ?? null, errorCode: item.status?.errorCode ?? null };
+      const row = await this.db.query("insert into public.security_events (integration_id,external_event_id,observed_at,severity,category,title,asset,summary,event_data) values ($1,$2,$3,$4,'login',$5,$6,$7,$8) on conflict (integration_id,external_event_id) do nothing returning id",
+        [integrationId, sourceId, eventTime, severity, title, item.userPrincipalName ? redact(item.userPrincipalName, 300) : null, redact(summary, 1000), JSON.stringify(safeData)]);
+      if (row.length) {
+        insertedCount++;
+        await this.audit({ actor: "integration:microsoft_entra", role: "agent", action: "security:event_received", payload: { integrationId, provider: "microsoft", eventId: sourceId, severity, category: "login", title } });
+      }
+    }
+    return insertedCount;
+  }
+
   /** Cambia de estado solo por transiciones válidas; atómico (compara el estado previo). */
   async transition(id: string, to: State, actor: string, role: Role): Promise<boolean> {
     const cur = await this.getAssessment(id);

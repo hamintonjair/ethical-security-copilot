@@ -68,7 +68,7 @@ function integrationsPanel(initial) {
   const name = h("input", { type: "text", maxlength: "100", placeholder: "Ej.: Wazuh del servidor principal", autocomplete: "off" });
   const provider = h("select", {}, [
     ["generic", "Webhook compatible (genérico)"],
-    ["microsoft", "Microsoft (requiere adaptador)"], ["wazuh", "Wazuh (requiere adaptador)"],
+    ["wazuh", "Wazuh (requiere adaptador)"],
     ["cloudflare", "Cloudflare (requiere adaptador)"], ["other", "Otro proveedor"],
   ].map(([v, label]) => h("option", { value: v }, label)));
   const list = h("div", { class: "stack" });
@@ -80,6 +80,40 @@ function integrationsPanel(initial) {
   const callbackResult = new URLSearchParams(location.search).get("googleWorkspace");
   if (callbackResult === "connected") googleFeedback.textContent = "Google Workspace quedó conectado.";
   const refreshGoogle = async () => { const r = await api("GET", "/api/integrations"); state = r; google = r.googleWorkspace; render(); };
+
+  let microsoft = initial.microsoftEntra;
+  const microsoftStatus = h("p", { class: "muted" });
+  const microsoftControls = h("div", { class: "row" });
+  const microsoftFeedback = h("p", { class: "muted", role: "status" });
+  const microsoftCallbackResult = new URLSearchParams(location.search).get("microsoftEntra");
+  if (microsoftCallbackResult === "connected") microsoftFeedback.textContent = "Microsoft Entra ID quedó conectado.";
+  const refreshMicrosoft = async () => { const r = await api("GET", "/api/integrations"); state = r; microsoft = r.microsoftEntra; render(); };
+  const renderMicrosoft = () => {
+    microsoftStatus.textContent = !microsoft.configured
+      ? "La conexión con Microsoft todavía no está disponible. Contacta al equipo que administra la plataforma."
+      : microsoft.connected ? `Conectada: ${microsoft.upn}. Permiso: lectura de registros de inicio de sesión (auditLogs/signIns).`
+        : "Conecta una cuenta administradora de Microsoft Entra ID. Solo se solicitará lectura de los registros de auditoría de accesos.";
+    if (microsoft.lastSyncAt) microsoftStatus.textContent += ` Última consulta: ${fmtDate(microsoft.lastSyncAt)}.`;
+    if (microsoft.lastSyncError) { microsoftStatus.textContent += ` Error: ${microsoft.lastSyncError}`; microsoftStatus.className = "err"; }
+    else microsoftStatus.className = "muted";
+    microsoftControls.replaceChildren();
+    if (!microsoft.connected) microsoftControls.append(h("button", { class: "btn primary", disabled: !microsoft.configured, onclick: async () => {
+      try { const r = await api("POST", "/api/microsoft-entra/connect", {}); location.assign(r.authorizationUrl); }
+      catch (e) { microsoftFeedback.textContent = e.message; microsoftFeedback.className = "err"; }
+    } }, "Conectar con Microsoft Entra ID"));
+    else {
+      microsoftControls.append(h("button", { class: "btn primary", onclick: async () => {
+        microsoftFeedback.textContent = "Consultando registros de Microsoft…"; microsoftFeedback.className = "muted";
+        try { const r = await api("POST", "/api/microsoft-entra/sync", {}); microsoftFeedback.textContent = `Consulta completada: ${r.received} evento(s) nuevo(s) de ${r.scanned} registros.`; microsoftFeedback.className = ""; await refreshMicrosoft(); }
+        catch (e) { microsoftFeedback.textContent = e.message; microsoftFeedback.className = "err"; await refreshMicrosoft().catch(() => {}); }
+      } }, "Actualizar eventos"));
+      microsoftControls.append(h("button", { class: "btn", onclick: async () => {
+        if (!confirm("¿Desconectar Microsoft Entra ID?")) return;
+        try { await api("POST", "/api/microsoft-entra/disconnect", {}); microsoftFeedback.textContent = "Microsoft Entra ID se desconectó."; microsoftFeedback.className = "muted"; await refreshMicrosoft(); }
+        catch (e) { microsoftFeedback.textContent = e.message; microsoftFeedback.className = "err"; }
+      } }, "Desconectar"));
+    }
+  };
   const renderGoogle = () => {
     googleStatus.textContent = !google.configured
       ? "La conexión con Google todavía no está disponible. Contacta al equipo que administra la plataforma."
@@ -116,7 +150,7 @@ function integrationsPanel(initial) {
     box.scrollIntoView?.({ behavior: "smooth", block: "center" });
   };
   const render = () => {
-    const genericIntegrations = state.integrations.filter(it => it.provider !== "google_workspace");
+    const genericIntegrations = state.integrations.filter(it => it.provider !== "google_workspace" && it.provider !== "microsoft");
     list.replaceChildren(...(genericIntegrations.length ? genericIntegrations.map((it) => panel(it.name,
       h("div", { class: "body stack" },
         h("p", {}, `${it.provider} · ${it.enabled ? "Activa" : "Desactivada"} · clave termina en …${it.secretLast4}`),
@@ -139,6 +173,7 @@ function integrationsPanel(initial) {
     catch (e) { toast(e.issues?.map(i => i.message).join(" ") || e.message, true); }
   };
   renderGoogle();
+  renderMicrosoft();
   render();
   const example = `{"eventId":"alert-123","observedAt":"2026-11-27T14:30:00Z","severity":"high","category":"suspicious_login","title":"Inicio de sesión sospechoso","asset":"usuario@empresa.com","summary":"Inicio desde ubicación inusual","data":{"source":"proveedor"}}`;
   return panel("Fuentes de seguridad", h("div", { class: "body stack" },
@@ -146,6 +181,9 @@ function integrationsPanel(initial) {
     panel("Google Workspace · accesos e inicios de sesión", h("div", { class: "body stack" },
       h("p", { class: "muted" }, "Conecta una cuenta administradora de Google Workspace para consultar los registros de acceso. Solo se solicitará autorización de lectura; no accede al contenido de Gmail ni modifica cuentas. No funciona con Gmail personal."),
       googleStatus, googleFeedback, googleControls)),
+    panel("Microsoft Entra ID · accesos e inicios de sesión", h("div", { class: "body stack" },
+      h("p", { class: "muted" }, "Conecta una cuenta administradora de Microsoft Entra ID (Azure AD) para consultar los registros de inicio de sesión. Solo se solicitará autorización de lectura; no modifica usuarios ni directivas. Requiere licencia Microsoft Entra ID P1 o P2 para que la organización tenga el historial de auditLogs/signIns."),
+      microsoftStatus, microsoftFeedback, microsoftControls)),
     panel("Cuenta Google personal · revisar seguridad", h("div", { class: "body stack" },
       h("p", { class: "muted" }, "Las cuentas Gmail personales no ofrecen a esta plataforma un registro API de inicios de sesión. Revisa actividad reciente, dispositivos y alertas directamente en la página oficial de Seguridad de Google."),
       h("a", { class: "btn", href: "https://myaccount.google.com/security", target: "_blank", rel: "noopener noreferrer" }, "Abrir Seguridad de la cuenta de Google"),

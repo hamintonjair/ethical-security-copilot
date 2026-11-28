@@ -51,6 +51,10 @@ Variables de entorno (créalas en el panel de Render; **nunca** en el repositori
 | `GOOGLE_WORKSPACE_CLIENT_ID` | ID del cliente OAuth web creado en Google Cloud. |
 | `GOOGLE_WORKSPACE_CLIENT_SECRET` | Secreto del cliente OAuth; solo en Render, nunca en Git o en el navegador. |
 | `GOOGLE_WORKSPACE_REDIRECT_URI` | URL exacta `https://<servicio>.onrender.com/api/google-workspace/callback`, registrada también en Google Cloud. |
+| `MICROSOFT_ENTRA_CLIENT_ID` | ID de la aplicación (cliente) registrada en Microsoft Entra ID / Azure AD. |
+| `MICROSOFT_ENTRA_CLIENT_SECRET` | Secreto de la aplicación; solo en Render, nunca en Git o en el navegador. |
+| `MICROSOFT_ENTRA_REDIRECT_URI` | URL exacta `https://<servicio>.onrender.com/api/microsoft-entra/callback`, registrada también en la app de Azure. |
+| `MICROSOFT_ENTRA_TENANT_ID` | ID (GUID) del tenant de Microsoft Entra ID de la organización. El conector solo acepta ese tenant; no usa `common`/`organizations`. |
 
 Cliente MCP remoto: URL `https://<servicio>.onrender.com/mcp` con cabecera `Authorization: Bearer <ESC_HTTP_TOKEN>`.
 Para el CLI humano apunta a la misma base: `ESC_DATABASE_URL=… ESC_SIGNING_KEY=… npx tsx src/cli.ts …`.
@@ -145,6 +149,10 @@ Esquema mínimo: `eventId`, `observedAt` (ISO 8601), `severity` (`info|low|mediu
 
 Google Workspace dispone además de un conector OAuth para consultar los eventos de acceso con Admin Reports. Configura las tres variables `GOOGLE_WORKSPACE_*` de Render, activa Admin SDK API en Google Cloud y registra como URI de redirección la URL indicada arriba. Luego un authorizer pulsa *Conectar con Google Workspace* y autoriza con la cuenta del dominio que tenga permiso para consultar auditorías. El alcance solicitado es solo `admin.reports.audit.readonly`; la consola permite traer eventos recientes con *Actualizar eventos*. Esta primera versión sincroniza al pulsar el botón, no en tiempo real.
 
-Una cuenta personal `@gmail.com` no puede usar Reports API para ver intentos de inicio de sesión. El conector no solicita lectura de buzones ni promete esa cobertura para Gmail personal. Microsoft, Wazuh y Cloudflare todavía necesitan adaptadores propios.
+Una cuenta personal `@gmail.com` no puede usar Reports API para ver intentos de inicio de sesión. El conector no solicita lectura de buzones ni promete esa cobertura para Gmail personal.
+
+Microsoft Entra ID (Azure AD) tiene el mismo tipo de conector OAuth, esta vez contra Microsoft Graph. Configura las cuatro variables `MICROSOFT_ENTRA_*` de Render: crea una aplicación en *Microsoft Entra ID → Registros de aplicaciones*, agrega el URI de redirección indicado arriba como *Web*, genera un secreto de cliente, y concede permisos **delegados** de Graph `AuditLog.Read.All`, `User.Read` y `offline_access` con **consentimiento del administrador**. Luego un authorizer pulsa *Conectar con Microsoft Entra ID* y autoriza con una cuenta administradora (con rol de Lector de informes o superior) del mismo tenant configurado en `MICROSOFT_ENTRA_TENANT_ID` — el conector rechaza cualquier cuenta de otro tenant, incluso si el `client_id` coincide. La consulta usa `GET /v1.0/auditLogs/signIns`, que **requiere licencia Microsoft Entra ID P1 o P2** en el tenant; sin esa licencia, Graph responde 403 y la consola lo explica. Igual que Google, esta primera versión sincroniza al pulsar *Actualizar eventos*, no en tiempo real.
+
+Wazuh y Cloudflare, al ser plataformas que empujan sus propias alertas (en vez de exponer una API de consulta estilo "Admin Reports"/"Graph"), se integran hoy mediante el webhook genérico de arriba: Wazuh con un script de integración personalizado (`<custom-integration>` en `ossec.conf`) que firme el cuerpo con HMAC-SHA256 y lo envíe a `/hooks/security/:id`, y Cloudflare mediante sus *Notifications* (o un *Worker* intermedio, ya que Cloudflare no firma con el esquema de esta plataforma) apuntando al mismo endpoint. Un adaptador nativo para cada uno (con su propio esquema de severidad y deduplicación) queda pendiente.
 
 
