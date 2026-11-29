@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   AssessmentCreateIn, ScopeValidateIn, ScanInitiateIn, ScanStopIn, FindingInput, ReportGenerateIn, RolePermissions, Role,
   IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentReportIn, IncidentTypesIn, IncidentTargetsIn,
-  SupplyChainAnalyzeIn,
+  SupplyChainAnalyzeIn, PreventionCheckIn,
 } from "./schemas.js";
 import { Store } from "./store.js";
 import { PolicyEngine } from "./policy.js";
@@ -14,7 +14,8 @@ import { redact } from "./redact.js";
 import { createFinding } from "./findings.js";
 import { buildReport } from "./report.js";
 import { runScanInitiate, runScanStop } from "./scan.js";
-import { analyzeLog, analyzeEmailHeaders, containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "./incident.js";
+import { containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "./incident.js";
+import { analyzeEvidence, evaluateThreat } from "./prevention.js";
 import { parseManifest, checkVulnerabilities, MAX_MANIFEST_CHARS } from "./supplychain.js";
 
 type RoleT = z.infer<typeof Role>;
@@ -112,14 +113,14 @@ export function createServer(deps: ServerDeps) {
     return json({ incidentId: inc.id, status: inc.status });
   });
 
-  /* 8. incident_evidence_analyze — analiza lo que la organización pega (log o cabeceras de correo); nunca abre red */
+  /* 8. incident_evidence_analyze — analiza lo que la organización pega (log, correo, URL, WhatsApp/SMS, llamada o alerta bancaria); nunca abre red */
   server.registerTool("incident_evidence_analyze", {
-    description: "Analiza evidencia aportada (líneas de log o cabeceras de correo) para extraer IOCs y patrones de ataque. Solo lee el texto que se le pasa; no se conecta a ninguna red.",
+    description: "Analiza evidencia aportada (logs, cabeceras/cuerpo de correo, enlaces sospechosos, mensajes WhatsApp/SMS, reportes de llamadas o alertas bancarias) para extraer IOCs y patrones de ataque. Solo lee el texto que se le pasa; no se conecta a ninguna red.",
     inputSchema: IncidentEvidenceIn.shape,
   }, async ({ incidentId, kind, description, content }) => {
     const d = await allowed("incident_evidence_analyze", incidentId); if (d) return d;
     if (content.length > MAX_EVIDENCE_CHARS) return json({ error: "CONTENT_TOO_LARGE", message: `Máximo ${MAX_EVIDENCE_CHARS} caracteres.` }, true);
-    const r = kind === "email_headers" ? analyzeEmailHeaders(content) : analyzeLog(content);
+    const r = analyzeEvidence(kind, content);
     const redacted = redact(content, 8000);
     const saved = await store.addIncidentEvidence(incidentId, { kind, description, redactedContent: redacted, iocs: r.iocs }, actor);
     if (saved === null) return json({ error: "INCIDENT_NOT_FOUND" }, true);
@@ -127,6 +128,17 @@ export function createServer(deps: ServerDeps) {
     const suggestedTypes = suggestIncidentTypes(kind, r.patterns).map((s) => ({ ...s, guidance: TYPE_GUIDANCE[s.type] }));
     return json({ facts: r.facts, patterns: r.patterns, iocs: r.iocs, evidenceId: saved.id, suggestedTypes,
       note: suggestedTypes.length ? "Son solo sugerencias; pídele al humano que confirme antes de marcarlas con incident_types_set." : undefined });
+  });
+
+  /* 8a. threat_check — Escudo Preventivo pre-ataque (100% pasivo, sin abrir incidente ni red) */
+  server.registerTool("threat_check", {
+    description: "Evalúa de forma preventiva y pasiva un enlace/página web, correo, mensaje de WhatsApp/SMS, llamada sospechosa o alerta bancaria para calcular nivel de riesgo (bajo/medio/alto/crítico), extraer IOCs y recomendar acciones inmediatas antes de sufrir un ataque.",
+    inputSchema: PreventionCheckIn.shape,
+  }, async ({ category, content }) => {
+    const d = await allowed("threat_check"); if (d) return d;
+    const result = evaluateThreat(category, content);
+    await store.audit({ actor, role, action: "prevention:threat_check", payload: { category, score: result.score, riskLevel: result.riskLevel, patterns: result.patterns.length } });
+    return json(result);
   });
 
   /* 8b. incident_types_set — el humano decide los tipos; la IA solo puede ejecutarlo tras pedírselo explícitamente */

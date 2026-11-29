@@ -6,6 +6,7 @@ import { auditView } from "./views/audit.js";
 import { usersView } from "./views/users.js";
 import { manualView } from "./views/manual.js";
 import { incidentsView, incidentView } from "./views/incidents.js";
+import { preventionView } from "./views/prevention.js";
 import { authorizeView } from "./views/authorize.js";
 import { accountView } from "./views/account.js";
 import { aiConfigView } from "./views/ai_config.js";
@@ -47,7 +48,7 @@ function loginScreen(notice) {
 }
 
 /* ---------- Estructura general ---------- */
-const NAV = [["#/", "Panel", () => true], ["#/evaluaciones", "Evaluaciones", () => true], ["#/auditoria", "Auditoría", () => ctx.can("audit")], ["#/usuarios", "Usuarios", () => ctx.can("users")], ["#/incidentes", "Incidentes", () => true], ["#/configuracion", "Configuración", () => ctx.can("aiConfig")], ["#/manual", "Manual", () => true], ["#/cuenta", "Mi cuenta", () => true]];
+const NAV = [["#/", "Panel", () => true], ["#/prevencion", "Escudo Preventivo", () => true], ["#/evaluaciones", "Evaluaciones", () => true], ["#/auditoria", "Auditoría", () => ctx.can("audit")], ["#/usuarios", "Usuarios", () => ctx.can("users")], ["#/incidentes", "Incidentes", () => true], ["#/configuracion", "Configuración", () => ctx.can("aiConfig")], ["#/manual", "Manual", () => true], ["#/cuenta", "Mi cuenta", () => true]];
 let crumb, killSlot, killBar, content, navEl;
 
 function shell() {
@@ -99,6 +100,7 @@ async function logout() { try { await api("POST", "/api/logout"); } catch { /* d
 const UUID = "([0-9a-f-]{36})";
 const ROUTES = [
   [/^#\/?$/, () => dashboardView(ctx)],
+  [/^#\/prevencion$/, () => preventionView(ctx)],
   [/^#\/evaluaciones$/, () => assessmentsView(ctx)],
   [/^#\/evaluaciones\/nueva(?:\?.*)?$/, () => newAssessmentView(ctx)],
   [new RegExp(`^#/evaluaciones/${UUID}(?:/(\\w+))?$`), (m) => assessmentView(ctx, m[1], m[2])],

@@ -3,7 +3,8 @@
 // permisos que RolePermissions.agent ya tiene por MCP — nunca abre ni cierra un caso, nunca aprueba
 // un plan, nunca toca ninguna red por sí solo.
 import type { Store } from "./store.js";
-import { analyzeLog, analyzeEmailHeaders, containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "./incident.js";
+import { containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS, IncidentTypeValues, EvidenceKindValues, type EvidenceKindT } from "./incident.js";
+import { analyzeEvidence } from "./prevention.js";
 import { createFinding } from "./findings.js";
 import { buildReport } from "./report.js";
 import { redact } from "./redact.js";
@@ -227,9 +228,9 @@ async function runGeminiLoop(opts: RunOpts): Promise<AiResult> {
 const INCIDENT_TOOLS: ToolDef[] = [
   {
     name: "incident_evidence_analyze",
-    description: "Analiza texto de evidencia (log o cabeceras de correo) que el humano incluyó en su mensaje y lo guarda como evidencia del caso. Solo está disponible si el autorizador activó la delegación puntual para esta consulta. Solo lee el texto dado; no se conecta a ninguna red.",
+    description: "Analiza texto de evidencia (log, correo, URL sospechosa, WhatsApp/SMS, llamada o alerta bancaria) que el humano incluyó en su mensaje y lo guarda como evidencia del caso. Solo está disponible si el autorizador activó la delegación puntual para esta consulta. Solo lee el texto dado; no se conecta a ninguna red.",
     input_schema: { type: "object", properties: {
-      kind: { type: "string", enum: ["log", "email_headers", "other"] },
+      kind: { type: "string", enum: [...EvidenceKindValues] },
       description: { type: "string", maxLength: 300 },
       content: { type: "string", maxLength: MAX_EVIDENCE_CHARS },
     }, required: ["kind", "description", "content"] },
@@ -238,7 +239,7 @@ const INCIDENT_TOOLS: ToolDef[] = [
     name: "incident_types_set",
     description: "Marca o reemplaza los tipos del caso. Solo está disponible si el autorizador activó la delegación puntual para esta consulta. Con esa autorización, marca únicamente tipos respaldados con claridad por la evidencia; sin ella, no está disponible.",
     input_schema: { type: "object", properties: {
-      types: { type: "array", items: { type: "string", enum: ["phishing_email", "network_intrusion", "malware_ransomware", "ddos", "data_breach", "unauthorized_access", "web_attack", "other"] } },
+      types: { type: "array", items: { type: "string", enum: [...IncidentTypeValues] } },
     }, required: ["types"] },
   },
   {
@@ -299,8 +300,8 @@ export async function runIncidentAssistant(opts: {
     if (name === "incident_evidence_analyze") {
       const content = String(input.content ?? "").slice(0, MAX_EVIDENCE_CHARS);
       const description = String(input.description ?? "evidencia aportada en el chat de IA").slice(0, 300);
-      const kind = (["log", "email_headers", "other"].includes(String(input.kind)) ? input.kind : "other") as "log" | "email_headers" | "other";
-      const r = kind === "email_headers" ? analyzeEmailHeaders(content) : analyzeLog(content);
+      const kind = ((EvidenceKindValues as readonly string[]).includes(String(input.kind)) ? input.kind : "other") as EvidenceKindT;
+      const r = analyzeEvidence(kind, content);
       const saved = await store.addIncidentEvidence(incidentId, { kind, description, redactedContent: redact(content, 8000), iocs: r.iocs }, actor);
       if (saved === null || saved === "CLOSED") return { error: "no se pudo guardar la evidencia" };
       const suggestedTypes = suggestIncidentTypes(kind, r.patterns).map((s) => ({ ...s, guidance: TYPE_GUIDANCE[s.type] }));

@@ -3,13 +3,33 @@
 // genera reglas e informes para que el propio equipo los aplique en SUS sistemas.
 import { redact } from "./redact.js";
 
-export interface Iocs { ips: string[]; domains: string[]; urls: string[]; hashes: string[]; emails: string[] }
+export interface Iocs { ips: string[]; domains: string[]; urls: string[]; hashes: string[]; emails: string[]; phones?: string[] }
 export interface Pattern { title: string; severity: "info" | "low" | "medium" | "high"; detail: string }
+
+export const EvidenceKindValues = ["log", "email_headers", "suspicious_url", "sms_chat", "call_report", "bank_alert", "other"] as const;
+export type EvidenceKindT = typeof EvidenceKindValues[number];
 
 /* ---------- Tipos de incidente ----------
    El humano los marca al abrir o editar el caso (check-out). La detección automática solo SUGIERE
    a partir de la evidencia analizada; nunca los marca por sí sola — el humano decide si aceptarlos. */
-export const IncidentTypeValues = ["phishing_email", "network_intrusion", "malware_ransomware", "ddos", "data_breach", "unauthorized_access", "whatsapp_account_takeover", "facebook_account_takeover", "web_attack", "other"] as const;
+export const IncidentTypeValues = [
+  "phishing_email",
+  "network_intrusion",
+  "malware_ransomware",
+  "ddos",
+  "data_breach",
+  "unauthorized_access",
+  "whatsapp_account_takeover",
+  "facebook_account_takeover",
+  "social_media_takeover",
+  "banking_financial_fraud",
+  "vishing_smishing",
+  "sim_swapping",
+  "bec_social_engineering",
+  "mobile_malware_spyware",
+  "web_attack",
+  "other",
+] as const;
 export type IncidentTypeT = typeof IncidentTypeValues[number];
 
 export const ContainmentToolValues = ["firewall", "nginx", "cloudflare"] as const;
@@ -29,6 +49,12 @@ export const INCIDENT_TYPE_LABELS: Record<IncidentTypeT, string> = {
   unauthorized_access: "Acceso no autorizado",
   whatsapp_account_takeover: "Robo de cuenta de WhatsApp",
   facebook_account_takeover: "Robo de cuenta de Facebook / Meta",
+  social_media_takeover: "Robo de redes sociales / correo personal (Instagram, X, Gmail…)",
+  banking_financial_fraud: "Fraude bancario / billeteras digitales",
+  vishing_smishing: "Llamadas o SMS fraudulentos (vishing / smishing)",
+  sim_swapping: "Robo o duplicación de SIM (SIM swapping)",
+  bec_social_engineering: "Suplantación de directivos / proveedores (BEC)",
+  mobile_malware_spyware: "Malware móvil / APK malicioso / spyware",
   web_attack: "Ataque web (inyección, fuerza bruta, escaneo)",
   other: "Otro",
 };
@@ -86,6 +112,43 @@ export const TYPE_GUIDANCE: Record<IncidentTypeT, string[]> = {
     "Para una Página o activos empresariales, otro administrador legítimo puede revisar roles y accesos del portafolio comercial; si la cuenta o los anuncios son empresariales, contacta el soporte disponible en Meta Business Support Home.",
     "Tras recuperar acceso, elimina métodos de contacto y sesiones no reconocidos, activa autenticación en dos pasos, revisa administradores, anuncios, pagos y publicaciones, y conserva evidencia del incidente.",
   ],
+  social_media_takeover: [
+    "Usa el flujo oficial de recuperación de la plataforma (Instagram, X, TikTok, LinkedIn, Gmail/Outlook) desde un dispositivo y red ya conocidos por el titular.",
+    "Recupera primero el correo o teléfono vinculado si también fue modificado.",
+    "Cierra todas las sesiones activas, revoca aplicaciones de terceros conectadas y elimina correos/teléfonos añadidos por el atacante.",
+    "Activa autenticación en dos pasos con app autenticadora o llave de seguridad (no solo SMS) y avisa a tus contactos por otro canal si se publicaron estafas.",
+  ],
+  banking_financial_fraud: [
+    "Bloquea de inmediato tarjetas, banca móvil/web y billeteras digitales llamando a la línea oficial de fraudes del banco (nunca al número de un SMS o llamada sospechosa).",
+    "Solicita el número de radicado de bloqueo y reclamación por fraude, anotando fecha, hora exacta y montos comprometidos.",
+    "Si tu celular perdió señal al mismo tiempo, reporta SIM Swapping a tu operador móvil desde otra línea.",
+    "Si instalaste una app externa (.apk) o diste acceso remoto (AnyDesk/TeamViewer), pon el teléfono en modo avión y no vuelvas a ingresar claves desde ese dispositivo hasta restaurarlo.",
+    "Conserva capturas, extractos, SMS y comprobantes; presenta denuncia formal ante el CAI Virtual de la Policía Nacional y, si aplica, reclamación ante la Superintendencia Financiera.",
+  ],
+  vishing_smishing: [
+    "Cuelga la llamada o ignora el mensaje; nunca dictes códigos OTP, claves dinámicas, CVV ni contraseñas.",
+    "Si recibiste un enlace en SMS o WhatsApp y ya hiciste clic o ingresaste datos, cambia tus contraseñas desde un equipo seguro y notifica al banco.",
+    "Si instalaste AnyDesk, TeamViewer, RustDesk o un archivo .apk durante la llamada, desconecta el equipo de Internet de inmediato.",
+    "Bloquea y reporta el número telefónico y advierte a familiares o equipo de trabajo sobre el guion de engaño.",
+  ],
+  sim_swapping: [
+    "Contacta de inmediato a tu operador móvil desde otra línea (o acude presencialmente con tu documento) para bloquear la SIM duplicada y congelar portabilidad/cambios de línea.",
+    "Llama a tus bancos y billeteras digitales para bloquear temporalmente transferencias y desactivar SMS como segundo factor.",
+    "Revisa tus correos electrónicos (Gmail/Outlook) y cierra sesiones activas, verificando que no hayan creado reglas de reenvío.",
+    "Tras recuperar la línea, activa PIN de SIM, cambia tus 2FA de SMS a aplicación autenticadora o Passkey y registra el caso ante el operador y autoridades.",
+  ],
+  bec_social_engineering: [
+    "Detén de inmediato cualquier transferencia o pago en curso y contacta al banco para intentar reversión o congelamiento de fondos.",
+    "Confirma cualquier cambio de cuenta bancaria o instrucción de pago mediante llamada a un número previamente verificado (nunca usando los datos del correo sospechoso).",
+    "Audita los buzones implicados buscando reglas de reenvío ocultas, inicios de sesión anómalos o dominios lookalike similares al de tu empresa o proveedor.",
+    "Avisa internamente al equipo financiero y a los proveedores/clientes afectados para evitar que caigan en la misma suplantación.",
+  ],
+  mobile_malware_spyware: [
+    "Desconecta el dispositivo de Wi-Fi y datos móviles (modo avión) para cortar el control remoto y la exfiltración.",
+    "Desde OTRO dispositivo limpio, cambia las contraseñas de correo, banca y redes, y cierra sesiones activas.",
+    "Revisa permisos de Accesibilidad, Administrador del dispositivo y apps instaladas recientemente (especialmente APKs externos o apps de acceso remoto).",
+    "Preserva capturas y nombres de paquetes como evidencia; para máxima seguridad, respalda solo fotos/documentos (sin apps) y restablece el equipo a valores de fábrica.",
+  ],
   web_attack: [
     "Bloquear las IPs atacantes en tu WAF, firewall o nginx.",
     "Parchear cuanto antes la vulnerabilidad explotada (inyección, archivo expuesto, etc.).",
@@ -98,17 +161,43 @@ export const TYPE_GUIDANCE: Record<IncidentTypeT, string[]> = {
 export interface TypeSuggestion { type: IncidentTypeT; reason: string }
 
 /** Sugiere tipos de incidente a partir de lo ya detectado en la evidencia. Nunca decide por el humano: solo propone. */
-export function suggestIncidentTypes(kind: "log" | "email_headers" | "other", patterns: Pattern[]): TypeSuggestion[] {
+export function suggestIncidentTypes(kind: EvidenceKindT, patterns: Pattern[]): TypeSuggestion[] {
   const out: TypeSuggestion[] = [];
-  const has = (re: RegExp) => patterns.some(p => re.test(p.title));
+  const add = (type: IncidentTypeT, reason: string) => { if (!out.some(x => x.type === type)) out.push({ type, reason }); };
+  const has = (re: RegExp) => patterns.some(p => re.test(`${p.title} ${p.detail}`));
+
   if (kind === "email_headers") {
-    if (has(/no coincide|apunta a un dominio distinto|falló/i)) out.push({ type: "phishing_email", reason: "La cabecera muestra suplantación del remitente o falla de autenticación (SPF/DKIM/DMARC)." });
-    else out.push({ type: "phishing_email", reason: "La evidencia aportada es un correo electrónico." });
+    if (has(/no coincide|apunta a un dominio distinto|falló|suplantación/i)) add("phishing_email", "La cabecera o contenido muestra suplantación del remitente o falla de autenticación (SPF/DKIM/DMARC).");
+    else add("phishing_email", "La evidencia aportada es un correo electrónico.");
   }
+  if (kind === "suspicious_url" && patterns.length) {
+    add("phishing_email", "El enlace presenta indicios de phishing, suplantación de marca o destino ofuscado.");
+  }
+  if (kind === "sms_chat") {
+    if (has(/whatsapp|6\s+d[íi]gitos|c[óo]digo\s+de\s+verificaci[óo]n/i)) add("whatsapp_account_takeover", "Se detectaron señales de robo de código de verificación o toma de cuenta de WhatsApp.");
+    add("vishing_smishing", "La evidencia corresponde a un mensaje sospechoso por WhatsApp o SMS (smishing).");
+  }
+  if (kind === "call_report") {
+    add("vishing_smishing", "La evidencia corresponde a una llamada sospechosa o intento de vishing.");
+  }
+  if (kind === "bank_alert" || has(/bancari|nequi|daviplata|bancolombia|davivienda|tarjeta|transferencia\s+no\s+(reconocida|autorizada)/i)) {
+    add("banking_financial_fraud", "Se detectaron señales de fraude o suplantación contra cuentas bancarias o billeteras digitales.");
+  }
+  if (has(/sim\s+swap|duplicado\s+de\s+sim|sin\s+se[ñn]al|portabilidad/i)) {
+    add("sim_swapping", "Se detectaron indicios de secuestro o duplicación de SIM (SIM swapping).");
+  }
+  if (has(/bec|cambio\s+de\s+cuenta\s+bancaria/i)) {
+    add("bec_social_engineering", "Se detectaron señales de fraude BEC o suplantación de pagos.");
+  }
+  if (has(/apk|malware\s+m[óo]vil|accesibilidad|anydesk|teamviewer|rustdesk|acceso\s+remoto|control\s+remoto/i)) {
+    add("mobile_malware_spyware", "Se detectaron indicios de APK malicioso o herramienta de control remoto.");
+  }
+  if (has(/facebook|meta/i)) add("facebook_account_takeover", "La evidencia menciona suplantación o compromiso de cuenta de Facebook / Meta.");
+  if (has(/instagram|tiktok|linkedin/i)) add("social_media_takeover", "La evidencia menciona posible compromiso de redes sociales.");
   if (has(/inyección sql|xss|path traversal|inyección de comandos|rastreo de rutas|herramienta de escaneo/i))
-    out.push({ type: "web_attack", reason: "Se detectaron patrones de ataque web (inyección, rastreo de rutas o escaneo) en el texto analizado." });
+    add("web_attack", "Se detectaron patrones de ataque web (inyección, rastreo de rutas o escaneo) en el texto analizado.");
   if (has(/fuerza bruta|fallos de autenticación/i))
-    out.push({ type: "unauthorized_access", reason: "Se detectaron múltiples fallos de autenticación, típico de intentos de acceso no autorizado." });
+    add("unauthorized_access", "Se detectaron múltiples fallos de autenticación, típico de intentos de acceso no autorizado.");
   return out;
 }
 
@@ -117,6 +206,7 @@ const DOMAIN = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\b/gi;
 const URL_RE = /\bhttps?:\/\/[^\s"'<>]+/gi;
 const HASH = /\b[a-f0-9]{32}\b|\b[a-f0-9]{40}\b|\b[a-f0-9]{64}\b/gi;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const PHONE_RE = /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?)?\b3\d{2}[\s.-]?\d{3}[\s.-]?\d{4}\b|\+\d{1,3}[\s.-]?\d{2,4}[\s.-]?\d{3,4}[\s.-]?\d{3,4}\b/g;
 const PRIVATE_IP = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|0\.|255\.)/;
 const uniq = (a: string[]) => [...new Set(a)];
 
@@ -128,7 +218,8 @@ export function extractIocs(text: string): Iocs {
   const domains = uniq([...(text.match(DOMAIN) ?? []), ...domainsFromUrls].filter(d => !/\.(png|jpg|jpeg|gif|css|js|svg|woff2?)$/i.test(d)));
   const hashes = uniq((text.match(HASH) ?? []).map(h => h.toLowerCase()));
   const emails = uniq((text.match(EMAIL) ?? []).map(e => e.toLowerCase()));
-  return { ips, domains: domains.filter(d => !ips.includes(d)), urls, hashes, emails };
+  const phones = uniq((text.match(PHONE_RE) ?? []).map(p => p.trim().replace(/\s+/g, " ")).filter(p => p.replace(/\D/g, "").length >= 10));
+  return { ips, domains: domains.filter(d => !ips.includes(d)), urls, hashes, emails, ...(phones.length ? { phones } : {}) };
 }
 
 const LOG_PATTERNS: { re: RegExp; title: string; severity: Pattern["severity"] }[] = [
@@ -206,15 +297,22 @@ export interface AiHistoryEntry { question: string; answer: string; actor: strin
 
 export function buildIncidentReport(inc: { organization: string; contactName: string; contactEmail: string; summary: string; affectedAssets: string[]; status: string; createdAt: string },
   evidence: { kind: string; description: string; redactedContent: string; iocs: Iocs; createdAt: string }[], format: "markdown" | "json", aiHistory: AiHistoryEntry[] = []) {
-  const allIocs: Iocs = { ips: [], domains: [], urls: [], hashes: [], emails: [] };
-  for (const e of evidence) for (const k of Object.keys(allIocs) as (keyof Iocs)[]) allIocs[k] = uniq([...allIocs[k], ...e.iocs[k]]);
+  const allIocs: Iocs = { ips: [], domains: [], urls: [], hashes: [], emails: [], phones: [] };
+  for (const e of evidence) {
+    for (const k of ["ips", "domains", "urls", "hashes", "emails", "phones"] as const) {
+      allIocs[k] = uniq([...(allIocs[k] ?? []), ...(e.iocs[k] ?? [])]);
+    }
+  }
+  if (!allIocs.phones?.length) delete allIocs.phones;
   if (format === "json") return JSON.stringify({ incident: inc, evidenceCount: evidence.length, iocs: allIocs, evidence, aiHistory }, null, 2);
   const lines = [
     `# Informe de incidente — ${inc.organization}`, "", `**Estado:** ${inc.status} · **Abierto:** ${inc.createdAt}`,
     `**Reportado por:** ${inc.contactName} (${inc.contactEmail})`, `**Activos afectados:** ${inc.affectedAssets.join(", ") || "sin especificar"}`, "", `## Resumen`, inc.summary, "",
     `## Indicadores de compromiso (IOCs)`,
     `- IPs (${allIocs.ips.length}): ${allIocs.ips.join(", ") || "—"}`, `- Dominios (${allIocs.domains.length}): ${allIocs.domains.join(", ") || "—"}`,
-    `- URLs (${allIocs.urls.length}): ${allIocs.urls.join(", ") || "—"}`, `- Hashes (${allIocs.hashes.length}): ${allIocs.hashes.join(", ") || "—"}`, "",
+    `- URLs (${allIocs.urls.length}): ${allIocs.urls.join(", ") || "—"}`, `- Hashes (${allIocs.hashes.length}): ${allIocs.hashes.join(", ") || "—"}`,
+    ...(allIocs.emails.length ? [`- Correos (${allIocs.emails.length}): ${allIocs.emails.join(", ")}`] : []),
+    ...(allIocs.phones?.length ? [`- Teléfonos (${allIocs.phones.length}): ${allIocs.phones.join(", ")}`] : []), "",
     `## Línea de tiempo de evidencia (${evidence.length})`,
     ...evidence.map(e => `- **${e.createdAt}** · ${e.kind} — ${e.description}`), "",
     `## A quién reportar`,

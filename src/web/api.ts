@@ -13,8 +13,9 @@ import { PolicyEngine } from "../policy.js";
 import { Gateway } from "../gateway.js";
 import { runScanInitiate, runScanStop } from "../scan.js";
 import { OAuth, OAuthError } from "../oauth.js";
-import { IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
-import { analyzeLog, analyzeEmailHeaders, containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "../incident.js";
+import { IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, PreventionCheckIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
+import { containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "../incident.js";
+import { analyzeEvidence, evaluateThreat, PREVENTION_GUIDES } from "../prevention.js";
 import { parseManifest, checkVulnerabilities } from "../supplychain.js";
 import { runIncidentAssistant, runAssessmentAssistant, runIncidentDraftAssistant, runAssessmentDraftAssistant, aiActor, testApiKey, listModels, type Provider } from "../ai.js";
 import { sendAlertIfDue } from "../alerts.js";
@@ -374,7 +375,7 @@ export function createApi(ctx: ApiCtx) {
   route("POST", "/api/incidents/:id/evidence", CAN.incidentWork, async ({ s, params, body }) => {
     const input = IncidentEvidenceIn.parse({ incidentId: params[0], ...body });
     if (input.content.length > MAX_EVIDENCE_CHARS) throw new HttpError(400, "VALIDATION", `Máximo ${MAX_EVIDENCE_CHARS} caracteres.`);
-    const r = input.kind === "email_headers" ? analyzeEmailHeaders(input.content) : analyzeLog(input.content);
+    const r = analyzeEvidence(input.kind, input.content);
     const redacted = redact(input.content, 8000);
     const saved = await store.addIncidentEvidence(params[0], { kind: input.kind, description: input.description, redactedContent: redacted, iocs: r.iocs }, s.user.username);
     if (saved === null) throw new HttpError(404, "NOT_FOUND", "El incidente no existe.");
@@ -382,6 +383,19 @@ export function createApi(ctx: ApiCtx) {
     const suggestedTypes = suggestIncidentTypes(input.kind, r.patterns);
     return { evidenceId: saved.id, facts: r.facts, patterns: r.patterns, iocs: r.iocs,
       suggestedTypes: suggestedTypes.map((s2) => ({ ...s2, guidance: TYPE_GUIDANCE[s2.type] })) };
+  });
+
+  /* ---------- Escudo Preventivo (verificación pre-ataque 100% pasiva) ---------- */
+  route("GET", "/api/prevention/guides", ALL, async () => ({ guides: PREVENTION_GUIDES }));
+  route("POST", "/api/prevention/check", ALL, async ({ s, body }) => {
+    const input = PreventionCheckIn.parse(body);
+    const result = evaluateThreat(input.category, input.content);
+    await store.audit({
+      ...who(s),
+      action: "prevention:threat_check",
+      payload: { category: input.category, score: result.score, riskLevel: result.riskLevel, patterns: result.patterns.length },
+    });
+    return result;
   });
   route("POST", "/api/incidents/:id/contain", CAN.incidentWork, async ({ s, params, body }) => {
     const input = IncidentContainIn.parse({ incidentId: params[0], ...body });

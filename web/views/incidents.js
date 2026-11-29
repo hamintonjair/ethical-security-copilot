@@ -4,18 +4,33 @@ const INCIDENT_CHAT_KEY = "esc:ai-create:incident";
 
 const STATUS = { open: "Abierto", contained: "Contenido", closed: "Cerrado" };
 const STATUS_TONE = { open: "warn", contained: "ok", closed: "mute" };
-const KIND = { log: "Log del servidor", email_headers: "Cabeceras de correo", other: "Otro" };
+const KIND = {
+  log: "Log del servidor",
+  email_headers: "Correo (cabeceras / cuerpo)",
+  suspicious_url: "Enlace / página sospechosa",
+  sms_chat: "Mensaje WhatsApp / SMS",
+  call_report: "Reporte de llamada (Vishing)",
+  bank_alert: "Alerta / fraude bancario",
+  security_event: "Evento de seguridad correlado",
+  other: "Otro",
+};
 const SEV_TONE = { info: "mute", low: "", medium: "warn", high: "bad" };
 const INCIDENT_TYPES = [
   ["phishing_email", "Phishing / correo malicioso"],
+  ["banking_financial_fraud", "Fraude bancario / billeteras digitales"],
+  ["vishing_smishing", "Llamadas o SMS fraudulentos (vishing / smishing)"],
+  ["sim_swapping", "Robo o duplicación de SIM (SIM swapping)"],
+  ["whatsapp_account_takeover", "Robo de cuenta de WhatsApp"],
+  ["facebook_account_takeover", "Robo de cuenta de Facebook / Meta"],
+  ["social_media_takeover", "Robo de otras redes / correo personal (Instagram, X, Gmail…)"],
+  ["bec_social_engineering", "Suplantación de directivos / proveedores (BEC)"],
+  ["mobile_malware_spyware", "Malware móvil / APK malicioso / spyware"],
+  ["web_attack", "Ataque web (SQLi, XSS, defacement…)"],
   ["network_intrusion", "Intrusión en la red"],
   ["malware_ransomware", "Malware / ransomware"],
   ["ddos", "Denegación de servicio (DDoS)"],
   ["data_breach", "Fuga / robo de datos"],
   ["unauthorized_access", "Acceso no autorizado"],
-  ["whatsapp_account_takeover", "Robo de cuenta de WhatsApp"],
-  ["facebook_account_takeover", "Robo de cuenta de Facebook / Meta"],
-  ["web_attack", "Ataque web (SQLi, XSS, defacement…)"],
   ["other", "Otro"],
 ];
 const TYPE_LABEL = Object.fromEntries(INCIDENT_TYPES);
@@ -170,6 +185,46 @@ function openFacebookRecoveryWizard(askAi) {
   });
 }
 
+function openGuidedWizard(title, subtitle, steps) {
+  return openDialog((close) => {
+    let index = 0;
+    const content = h("div", { class: "stack" });
+    const render = () => {
+      const step = steps[index];
+      content.replaceChildren(
+        h("h2", {}, title),
+        h("p", { class: "muted" }, `Paso ${index + 1} de ${steps.length} · ${subtitle}`),
+        h("h3", {}, step.title),
+        h("p", {}, step.body),
+        h("p", { class: "muted" }, "El titular siempre ejecuta los bloqueos y cambios directamente en los canales oficiales; esta consola nunca solicita ni guarda contraseñas, códigos OTP ni datos de tarjeta."),
+        h("div", { class: "actions" },
+          h("button", { type: "button", class: "btn", disabled: index === 0, onclick: () => { index--; render(); } }, "Anterior"),
+          h("button", { type: "button", class: "btn", onclick: () => close(null) }, "Cerrar"),
+          index < steps.length - 1
+            ? h("button", { type: "button", class: "btn primary", onclick: () => { index++; render(); } }, "Siguiente")
+            : h("button", { type: "button", class: "btn primary", onclick: () => close(true) }, "Finalizar")
+        )
+      );
+    };
+    render();
+    return content;
+  });
+}
+
+const bankingFraudSteps = [
+  { title: "Bloquea tarjetas y canales digitales ya mismo", body: "Llama al número oficial del reverso de tu tarjeta o entra desde un equipo limpio a la app oficial para bloquear temporalmente tarjetas, banca web y transferencias. Pide siempre el número de radicado." },
+  { title: "Aísla el dispositivo si hubo app externa o control remoto", body: "Si instalaste un archivo .apk o diste acceso por AnyDesk/TeamViewer/RustDesk, pon el celular o PC en modo avión de inmediato. No ingreses claves desde ese dispositivo." },
+  { title: "Verifica si hubo SIM Swapping", body: "Si tu línea perdió señal («Solo llamadas de emergencia») o recibiste alertas de cambio de SIM, llama a tu operador desde otra línea para bloquear la SIM duplicada y congelar portabilidad." },
+  { title: "Preserva evidencia y formaliza la reclamación", body: "Guarda capturas de los movimientos, SMS, correos, números telefónicos y radicados bancarios. Presenta denuncia ante el CAI Virtual de la Policía Nacional y, si corresponde, queja ante la Superintendencia Financiera." },
+];
+
+const simSwapSteps = [
+  { title: "Contacta a tu operador móvil desde otra línea", body: "Reporta de inmediato duplicación o portabilidad no autorizada de tu SIM. Solicita el bloqueo inmediato de la línea y acude con tu documento a un centro de atención oficial si es necesario." },
+  { title: "Congela banca, billeteras y correo", body: "Llama a tus bancos/billeteras (Nequi, Daviplata, etc.) para bloquear transferencias y desactivar temporalmente los códigos por SMS. Cambia la contraseña de tu correo principal y cierra sesiones activas." },
+  { title: "Protege WhatsApp y redes sociales", body: "En cuanto recuperes la línea, vuelve a registrar WhatsApp desde tu teléfono, cierra dispositivos vinculados desconocidos y avisa a tus contactos que ignoren pedidos de dinero." },
+  { title: "Endurece la cuenta tras la recuperación", body: "Activa PIN de tarjeta SIM, solicita clave de seguridad contra cambios no presenciales con tu operador y migra tu 2FA de SMS a una app autenticadora o Passkey." },
+];
+
 /** Chat para abrir un caso conversando. La IA solo arma un borrador (incident_draft); el caso lo abre
  * el humano con un clic, que llama a la misma ruta de siempre. Al confirmar, esta conversación pasa
  * a ser el historial de IA del caso nuevo, así que "continúa" sin cortes dentro de él. */
@@ -309,9 +364,16 @@ export async function incidentView(ctx, id) {
       }
       catch (ex) { err.textContent = ex.issues?.length ? ex.issues.map((i) => i.message).join(" ") : ex.message; err.hidden = false; }
     } },
-      f("Tipo", h("select", { name: "kind" }, h("option", { value: "log" }, "Log del servidor"), h("option", { value: "email_headers" }, "Cabeceras de correo"), h("option", { value: "other" }, "Otro texto"))),
+      f("Tipo", h("select", { name: "kind" },
+        h("option", { value: "log" }, "Log del servidor"),
+        h("option", { value: "email_headers" }, "Correo (cabeceras / cuerpo)"),
+        h("option", { value: "suspicious_url" }, "Enlace / página sospechosa"),
+        h("option", { value: "sms_chat" }, "Mensaje WhatsApp / SMS"),
+        h("option", { value: "call_report" }, "Reporte de llamada (Vishing)"),
+        h("option", { value: "bank_alert" }, "Alerta / fraude bancario"),
+        h("option", { value: "other" }, "Otro texto"))),
       f("Descripción breve", h("input", { name: "description", required: true })),
-      f("Contenido", h("textarea", { name: "content", rows: 10, required: true }), "Pega las líneas de log o las cabeceras completas del correo. Se redactan automáticamente credenciales y tokens antes de guardar."),
+      f("Contenido", h("textarea", { name: "content", rows: 10, required: true }), "Pega logs, cabeceras/texto de correo, URLs, mensajes de WhatsApp/SMS, resumen de llamada o alerta bancaria. Se redactan automáticamente credenciales y tokens antes de guardar."),
       err, h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Analizar y guardar"), h("button", { class: "btn", type: "button", onclick: () => form.remove() }, "Cancelar")));
     evBox.replaceChildren(panel("Nueva evidencia", h("div", { class: "body" }, form))); evBox.scrollIntoView({ block: "start" });
   };
@@ -372,7 +434,7 @@ export async function incidentView(ctx, id) {
   const evList = d.evidence.length ? d.evidence.map((e) => h("article", { class: "finding" },
     h("div", { class: "row" }, h("strong", { class: "grow" }, e.description), seal(KIND[e.kind] ?? e.kind, "mute"), h("span", { class: "muted" }, fmtDate(e.createdAt))),
     h("details", {}, h("summary", {}, "Ver detalle"),
-      h("p", { class: "muted" }, "IOCs: ", ["ips", "domains", "urls", "hashes", "emails"].map((k) => (e.iocs?.[k]?.length ? `${k} (${e.iocs[k].length}): ${e.iocs[k].join(", ")}` : null)).filter(Boolean).join(" · ") || "ninguno"),
+      h("p", { class: "muted" }, "IOCs: ", ["ips", "domains", "urls", "hashes", "emails", "phones"].map((k) => (e.iocs?.[k]?.length ? `${k} (${e.iocs[k].length}): ${e.iocs[k].join(", ")}` : null)).filter(Boolean).join(" · ") || "ninguno"),
       h("pre", { class: "report" }, e.redactedContent)))) : [empty("Sin evidencia todavía", "Añade un log o unas cabeceras de correo para empezar el análisis.")];
 
   const typeAiCard = (type) => {
@@ -424,6 +486,18 @@ export async function incidentView(ctx, id) {
       h("p", { class: "muted" }, "La IA puede orientar cada etapa desde el asistente del incidente y el especialista acompaña al titular. Facebook mantiene la verificación de identidad; el titular opera la cuenta y escribe directamente cualquier contraseña, código o documento en sus canales oficiales."),
       h("button", { class: "btn primary", onclick: () => openFacebookRecoveryWizard((question) => askAi(question, null)) }, "Iniciar recuperación supervisada"),
       h("a", { class: "btn small", href: "https://www.facebook.com/hacked", target: "_blank", rel: "noopener noreferrer" }, "Recuperación oficial de Facebook"),
+    )) : null,
+    (d.types ?? []).includes("banking_financial_fraud") ? panel("Contención asistida: Fraude bancario / billeteras", h("div", { class: "body stack" },
+      h("p", { class: "muted" }, "Guía paso a paso para frenar movimientos no autorizados, aislar dispositivos comprometidos y preservar evidencia para el banco y autoridades."),
+      h("button", { class: "btn primary", onclick: () => openGuidedWizard("Asistente de contención: Fraude bancario", "contención inmediata con el titular", bankingFraudSteps) }, "Iniciar protocolo bancario paso a paso"),
+      h("div", { class: "row" },
+        h("a", { class: "btn small", href: "https://caivirtual.policia.gov.co/", target: "_blank", rel: "noopener noreferrer" }, "CAI Virtual — Policía Nacional"),
+        h("a", { class: "btn small", href: "https://www.superfinanciera.gov.co/", target: "_blank", rel: "noopener noreferrer" }, "Superintendencia Financiera")
+      )
+    )) : null,
+    (d.types ?? []).includes("sim_swapping") ? panel("Contención asistida: SIM Swapping", h("div", { class: "body stack" },
+      h("p", { class: "muted" }, "Protocolo de emergencia cuando la línea móvil fue duplicada o portada sin autorización, protegiendo banca, correo y WhatsApp."),
+      h("button", { class: "btn primary", onclick: () => openGuidedWizard("Asistente de contención: SIM Swapping", "recuperación de línea y cuentas vinculadas", simSwapSteps) }, "Iniciar protocolo anti-SIM Swap")
     )) : null,
     (d.types ?? []).length ? panel("Asistencia de IA por tipo de incidente", h("div", { class: "body stack" },
       h("p", { class: "muted" }, "La IA ya puede analizar evidencia, proponer pasos y preparar planes para cada tipo marcado. Pídele un plan específico abajo. Cualquier acción que cambie una cuenta o sistema requiere aprobación humana y se aplica en el servicio correspondiente."),
