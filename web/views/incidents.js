@@ -185,26 +185,75 @@ function openFacebookRecoveryWizard(askAi) {
   });
 }
 
-function openGuidedWizard(title, subtitle, steps) {
+function openGuidedWizard(title, subtitle, steps, askAi) {
   return openDialog((close) => {
     let index = 0;
-    const content = h("div", { class: "stack" });
+    const checked = new Set();
+    const content = h("div", { class: "wizard" });
     const render = () => {
       const step = steps[index];
-      content.replaceChildren(
-        h("h2", {}, title),
-        h("p", { class: "muted" }, `Paso ${index + 1} de ${steps.length} · ${subtitle}`),
-        h("h3", {}, step.title),
-        h("p", {}, step.body),
-        h("p", { class: "muted" }, "El titular siempre ejecuta los bloqueos y cambios directamente en los canales oficiales; esta consola nunca solicita ni guarda contraseñas, códigos OTP ni datos de tarjeta."),
+      const feedback = h("div", { class: "stack" });
+      const progress = h("div", { class: "wizard-progress", "aria-label": `Paso ${index + 1} de ${steps.length}` },
+        ...steps.map((_, i) => h("span", { class: i < index ? "done" : i === index ? "now" : "" }))
+      );
+      const checklist = step.checks?.length
+        ? h("div", { class: "wizard-checklist" },
+            ...step.checks.map((text, ci) => {
+              const key = `${index}:${ci}`;
+              const isDone = checked.has(key);
+              const cb = h("input", {
+                type: "checkbox",
+                checked: isDone,
+                onchange: () => { if (cb.checked) checked.add(key); else checked.delete(key); render(); },
+              });
+              return h("label", { class: isDone ? "checked" : "" }, cb, h("span", {}, text));
+            })
+          )
+        : null;
+      const links = step.links?.length
+        ? h("div", { class: "row" }, ...step.links.map((l) => h("a", { class: "btn small", href: l.href, target: "_blank", rel: "noopener noreferrer" }, l.label)))
+        : null;
+      const askButton = askAi
+        ? h("button", {
+            type: "button",
+            class: "btn small",
+            onclick: async () => {
+              askButton.disabled = true;
+              feedback.replaceChildren(h("p", { class: "muted" }, "Consultando a la IA sobre este paso…"));
+              const result = await askAi(`Estamos ejecutando el protocolo «${title}» en el paso «${step.title}». Da una guía táctica breve, concreta y segura para este paso según la evidencia del incidente. Nunca pidas contraseñas, códigos OTP, CVV ni datos de tarjeta.`);
+              askButton.disabled = false;
+              feedback.replaceChildren(result?.answer
+                ? h("div", { class: "ai-msg" }, md(result.answer))
+                : h("p", { class: "err" }, result?.error ?? "No se recibió respuesta de la IA."));
+            },
+          }, "Consultar a la IA sobre este paso")
+        : null;
+
+      content.replaceChildren(...[
+        h("div", { class: "wizard-head" },
+          h("div", {}, h("h2", {}, title), h("p", { class: "muted" }, subtitle)),
+          seal(`Paso ${index + 1} de ${steps.length}`, "mute")
+        ),
+        progress,
+        h("div", { class: "wizard-step" },
+          h("h3", {}, step.title),
+          h("p", {}, step.body),
+          checklist,
+          links,
+          askButton,
+          feedback
+        ),
+        h("div", { class: "wizard-note" },
+          "El titular siempre ejecuta los bloqueos y cambios directamente en los canales oficiales; esta consola nunca solicita ni guarda contraseñas, códigos OTP ni datos de tarjeta."
+        ),
         h("div", { class: "actions" },
           h("button", { type: "button", class: "btn", disabled: index === 0, onclick: () => { index--; render(); } }, "Anterior"),
           h("button", { type: "button", class: "btn", onclick: () => close(null) }, "Cerrar"),
           index < steps.length - 1
             ? h("button", { type: "button", class: "btn primary", onclick: () => { index++; render(); } }, "Siguiente")
             : h("button", { type: "button", class: "btn primary", onclick: () => close(true) }, "Finalizar")
-        )
-      );
+        ),
+      ].filter(Boolean));
     };
     render();
     return content;
@@ -212,17 +261,84 @@ function openGuidedWizard(title, subtitle, steps) {
 }
 
 const bankingFraudSteps = [
-  { title: "Bloquea tarjetas y canales digitales ya mismo", body: "Llama al número oficial del reverso de tu tarjeta o entra desde un equipo limpio a la app oficial para bloquear temporalmente tarjetas, banca web y transferencias. Pide siempre el número de radicado." },
-  { title: "Aísla el dispositivo si hubo app externa o control remoto", body: "Si instalaste un archivo .apk o diste acceso por AnyDesk/TeamViewer/RustDesk, pon el celular o PC en modo avión de inmediato. No ingreses claves desde ese dispositivo." },
-  { title: "Verifica si hubo SIM Swapping", body: "Si tu línea perdió señal («Solo llamadas de emergencia») o recibiste alertas de cambio de SIM, llama a tu operador desde otra línea para bloquear la SIM duplicada y congelar portabilidad." },
-  { title: "Preserva evidencia y formaliza la reclamación", body: "Guarda capturas de los movimientos, SMS, correos, números telefónicos y radicados bancarios. Presenta denuncia ante el CAI Virtual de la Policía Nacional y, si corresponde, queja ante la Superintendencia Financiera." },
+  {
+    title: "Bloquea tarjetas y canales digitales ya mismo",
+    body: "Llama al número oficial del reverso de tu tarjeta o entra desde un equipo limpio a la app oficial para congelar de inmediato el movimiento de fondos.",
+    checks: [
+      "Bloquear tarjetas de débito/crédito y desactivar compras internacionales o por Internet.",
+      "Bloquear temporalmente banca web/móvil y billeteras (Nequi, Daviplata, etc.).",
+      "Anotar fecha, hora exacta y el número de radicado de bloqueo entregado por el banco.",
+    ],
+  },
+  {
+    title: "Aísla el dispositivo si hubo app externa o control remoto",
+    body: "Si instalaste un archivo .apk o diste acceso por AnyDesk, TeamViewer o RustDesk, corta la conexión de inmediato para impedir que el atacante siga operando.",
+    checks: [
+      "Activar modo avión o desconectar Wi-Fi y datos del equipo comprometido.",
+      "No volver a ingresar claves bancarias ni de correo desde ese dispositivo.",
+      "Revisar en otro equipo limpio los inicios de sesión recientes del correo vinculado al banco.",
+    ],
+  },
+  {
+    title: "Verifica si hubo SIM Swapping",
+    body: "Muchos fraudes bancarios se apoyan en duplicar la tarjeta SIM para interceptar códigos OTP por SMS.",
+    checks: [
+      "Comprobar si el teléfono perdió señal o muestra «Solo llamadas de emergencia».",
+      "Si perdió señal, llamar al operador móvil desde otra línea para bloquear la SIM y congelar portabilidad.",
+    ],
+  },
+  {
+    title: "Preserva evidencia y formaliza la reclamación",
+    body: "Documenta cada prueba sin alterar los originales para respaldar la reclamación bancaria y la denuncia penal.",
+    checks: [
+      "Guardar capturas de movimientos no reconocidos, SMS, correos, enlaces y teléfonos usados por el atacante.",
+      "Radicar reclamación formal por fraude ante la entidad financiera.",
+      "Presentar denuncia ante el CAI Virtual de la Policía Nacional y, si corresponde, queja ante la Superfinanciera.",
+    ],
+    links: [
+      { href: "https://caivirtual.policia.gov.co/", label: "CAI Virtual — Policía Nacional" },
+      { href: "https://www.superfinanciera.gov.co/", label: "Superintendencia Financiera" },
+    ],
+  },
 ];
 
 const simSwapSteps = [
-  { title: "Contacta a tu operador móvil desde otra línea", body: "Reporta de inmediato duplicación o portabilidad no autorizada de tu SIM. Solicita el bloqueo inmediato de la línea y acude con tu documento a un centro de atención oficial si es necesario." },
-  { title: "Congela banca, billeteras y correo", body: "Llama a tus bancos/billeteras (Nequi, Daviplata, etc.) para bloquear transferencias y desactivar temporalmente los códigos por SMS. Cambia la contraseña de tu correo principal y cierra sesiones activas." },
-  { title: "Protege WhatsApp y redes sociales", body: "En cuanto recuperes la línea, vuelve a registrar WhatsApp desde tu teléfono, cierra dispositivos vinculados desconocidos y avisa a tus contactos que ignoren pedidos de dinero." },
-  { title: "Endurece la cuenta tras la recuperación", body: "Activa PIN de tarjeta SIM, solicita clave de seguridad contra cambios no presenciales con tu operador y migra tu 2FA de SMS a una app autenticadora o Passkey." },
+  {
+    title: "Contacta a tu operador móvil desde otra línea",
+    body: "Reporta de inmediato duplicación o portabilidad no autorizada de tu línea para cortar el acceso del atacante a tus SMS y llamadas.",
+    checks: [
+      "Llamar al operador desde otro teléfono y solicitar bloqueo inmediato por fraude / SIM Swapping.",
+      "Solicitar congelamiento de portabilidad y cambios de SIM no presenciales.",
+      "Guardar el número de radicado del reporte con fecha y hora.",
+    ],
+  },
+  {
+    title: "Congela banca, billeteras y correo principal",
+    body: "Actúa en paralelo antes de que el atacante use tu línea para restablecer contraseñas o aprobar transferencias.",
+    checks: [
+      "Llamar a bancos y billeteras (Nequi, Daviplata, etc.) para bloquear transferencias y desactivar OTP por SMS.",
+      "Cambiar la contraseña del correo principal desde un equipo seguro y cerrar todas las sesiones activas.",
+      "Revisar que no hayan creado reglas de reenvío automático en el correo.",
+    ],
+  },
+  {
+    title: "Recupera y protege WhatsApp y redes sociales",
+    body: "En cuanto recuperes tu línea con una SIM legítima, retoma el control de tus cuentas de mensajería y redes.",
+    checks: [
+      "Volver a registrar WhatsApp en tu teléfono oficial y cerrar «Dispositivos vinculados» desconocidos.",
+      "Revisar sesiones activas en Facebook, Instagram y demás redes vinculadas al número.",
+      "Avisar a tus contactos por otro canal que ignoren solicitudes de dinero o códigos.",
+    ],
+  },
+  {
+    title: "Endurece la línea y migra tu 2FA",
+    body: "Evita que puedan volver a secuestrar tu número o tus cuentas con un segundo ataque.",
+    checks: [
+      "Activar PIN de bloqueo en la tarjeta SIM.",
+      "Solicitar clave de seguridad presencial con el operador para futuros cambios de SIM.",
+      "Migrar el segundo factor (2FA) de SMS a aplicación autenticadora o llave FIDO2/Passkey.",
+    ],
+  },
 ];
 
 /** Chat para abrir un caso conversando. La IA solo arma un borrador (incident_draft); el caso lo abre
@@ -489,7 +605,7 @@ export async function incidentView(ctx, id) {
     )) : null,
     (d.types ?? []).includes("banking_financial_fraud") ? panel("Contención asistida: Fraude bancario / billeteras", h("div", { class: "body stack" },
       h("p", { class: "muted" }, "Guía paso a paso para frenar movimientos no autorizados, aislar dispositivos comprometidos y preservar evidencia para el banco y autoridades."),
-      h("button", { class: "btn primary", onclick: () => openGuidedWizard("Asistente de contención: Fraude bancario", "contención inmediata con el titular", bankingFraudSteps) }, "Iniciar protocolo bancario paso a paso"),
+      h("button", { class: "btn primary", onclick: () => openGuidedWizard("Asistente de contención: Fraude bancario", "Contención inmediata con el titular", bankingFraudSteps, ctx.aiEnabled ? (question) => askAi(question, null) : null) }, "Iniciar protocolo bancario paso a paso"),
       h("div", { class: "row" },
         h("a", { class: "btn small", href: "https://caivirtual.policia.gov.co/", target: "_blank", rel: "noopener noreferrer" }, "CAI Virtual — Policía Nacional"),
         h("a", { class: "btn small", href: "https://www.superfinanciera.gov.co/", target: "_blank", rel: "noopener noreferrer" }, "Superintendencia Financiera")
@@ -497,7 +613,7 @@ export async function incidentView(ctx, id) {
     )) : null,
     (d.types ?? []).includes("sim_swapping") ? panel("Contención asistida: SIM Swapping", h("div", { class: "body stack" },
       h("p", { class: "muted" }, "Protocolo de emergencia cuando la línea móvil fue duplicada o portada sin autorización, protegiendo banca, correo y WhatsApp."),
-      h("button", { class: "btn primary", onclick: () => openGuidedWizard("Asistente de contención: SIM Swapping", "recuperación de línea y cuentas vinculadas", simSwapSteps) }, "Iniciar protocolo anti-SIM Swap")
+      h("button", { class: "btn primary", onclick: () => openGuidedWizard("Asistente de contención: SIM Swapping", "Recuperación de línea y cuentas vinculadas", simSwapSteps, ctx.aiEnabled ? (question) => askAi(question, null) : null) }, "Iniciar protocolo anti-SIM Swap")
     )) : null,
     (d.types ?? []).length ? panel("Asistencia de IA por tipo de incidente", h("div", { class: "body stack" },
       h("p", { class: "muted" }, "La IA ya puede analizar evidencia, proponer pasos y preparar planes para cada tipo marcado. Pídele un plan específico abajo. Cualquier acción que cambie una cuenta o sistema requiere aprobación humana y se aplica en el servicio correspondiente."),
