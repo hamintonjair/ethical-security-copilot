@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+# Integración personalizada de Wazuh -> Ethical Security Copilot.
+#
+# Instalación en el manager de Wazuh:
+#   1. Copia este archivo a /var/ossec/integrations/custom-esc
+#   2. chmod 750 /var/ossec/integrations/custom-esc && chown root:wazuh /var/ossec/integrations/custom-esc
+#   3. Agrega a /var/ossec/etc/ossec.conf:
+#        <integration>
+#          <name>custom-esc</name>
+#          <hook_url>https://TU-SERVICIO.onrender.com/hooks/security/ID-DE-LA-FUENTE</hook_url>
+#          <api_key>CLAVE-HMAC-MOSTRADA-AL-CREAR-LA-FUENTE</api_key>
+#          <alert_format>json</alert_format>
+#          <level>7</level>
+#        </integration>
+#   4. systemctl restart wazuh-manager
+#
+# Wazuh invoca este script como: custom-esc <archivo-de-alerta> <api_key> <hook_url> [<archivo-de-opciones>]
+# El "api_key" de ossec.conf se reutiliza aquí como el secreto HMAC de la fuente en Ethical Security Copilot;
+# nunca se guarda ni se transmite por otro canal. Si el envío falla, el evento se pierde (no hay reintento
+# ni cola local) para mantener el script simple: Wazuh seguirá generando alertas normalmente mientras tanto.
+import sys, os, json, hmac, hashlib, time, re
+from urllib import request, error
+
+def eprint(*a):
+    print(*a, file=sys.stderr)
+
+def normalize_timestamp(raw):
+    # Wazuh suele dar "2026-11-28T15:30:00.123+0000" (sin ":" en el offset); SecurityEventIn exige
+    # un datetime ISO-8601 con offset válido (con ":" o "Z"). Si no se puede normalizar, se usa "ahora".
+    if not raw:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    m = re.match(r"^(.*[+-]\d{2}):?(\d{2})$", raw)
+    if m:
+        return f"{m.group(1)}:{m.group(2)}"
+    if raw.endswith("Z"):
+        return raw
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+def severity_for(level):
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        return "info"
+    if level >= 15: return "critical"
+    if level >= 12: return "high"
+    if level >= 7: return "medium"
+    if level >= 4: return "low"
+    return "info"
+
+def safe_str(v, limit=2000):
+    if v is None:
+        return None
+    return str(v)[:limit]
+
+def build_event(alert):
+    rule = alert.get("rule", {}) or {}
+    agent = alert.get("agent", {}) or {}
+    data = alert.get("data", {}) or {}
+    asset = agent.get("name") or agent.get("id")
+    groups = rule.get("groups") or ["wazuh"]
+    category = safe_str(groups[0], 100) or "wazuh_alert"
+    title = safe_str(rule.get("description") or "Alerta de Wazuh", 300)
+    event_id = alert.get("id") or f"{rule.get('id','0')}-{alert.get('timestamp','')}"
+    bits = []
+    if agent.get("name"): bits.append(f"Agente: {agent.get('name')}")
+    if data.get("srcip"): bits.append(f"IP origen: {data.get('srcip')}")
+    if data.get("dstip"): bits.append(f"IP destino: {data.get('dstip')}")
+    if rule.get("id"): bits.append(f"Regla Wazuh {rule.get('id')} (nivel {rule.get('level')})")
+    summary = safe_str(". ".join(bits) or "Alerta de Wazuh sin detalle adicional.", 4000)
+    payload_data = {
+        "ruleId": safe_str(rule.get("id"), 50),
+        "ruleLevel": rule.get("level") if isinstance(rule.get("level"), (int, float)) else None,
+        "groups": ",".join(str(g) for g in groups[:10]),
+        "agentId": safe_str(agent.get("id"), 50),
+        "srcip": safe_str(data.get("srcip"), 100),
+        "dstip": safe_str(data.get("dstip"), 100),
+    }
+    payload_data = {k: v for k, v in payload_data.items() if v is not None}
+    return {
+        "eventId": safe_str(event_id, 200),
+        "observedAt": normalize_timestamp(alert.get("timestamp")),
+        "severity": severity_for(rule.get("level")),
+        "category": category,
+        "title": title,
+        "asset": safe_str(asset, 300) if asset else None,
+        "summary": summary,
+        "data": payload_data,
+    }
+
+def main():
+    if len(sys.argv) < 4:
+        eprint("custom-esc: argumentos insuficientes (se esperaba: archivo_alerta api_key hook_url)")
+        return 1
+    alert_file, api_key, hook_url = sys.argv[1], sys.argv[2], sys.argv[3]
+    try:
+        with open(alert_file, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read().strip()
+        alert = json.loads(raw.splitlines()[-1] if raw else "{}")
+    except Exception as e:
+        eprint(f"custom-esc: no se pudo leer/parsear la alerta: {e}")
+        return 1
+
+    event = build_event(alert)
+    if not event.get("asset"):
+        # Sin activo no hay por dónde correlacionar; igual se envía (queda visible en "Eventos recibidos"),
+        # pero se avisa para que se revise la regla si esto pasa seguido.
+        eprint("custom-esc: alerta sin agente/activo identificable; se envía sin correlación.")
+
+    body = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+    body_bytes = body.encode("utf-8")
+    timestamp = str(int(time.time()))
+    signature = hmac.new(api_key.encode("utf-8"), f"{timestamp}.{body}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+    req = request.Request(hook_url, data=body_bytes, method="POST", headers={
+        "Content-Type": "application/json",
+        "X-ESC-Timestamp": timestamp,
+        "X-ESC-Signature": f"sha256={signature}",
+    })
+    try:
+        with request.urlopen(req, timeout=10) as resp:
+            if resp.status not in (200, 202):
+                eprint(f"custom-esc: respuesta inesperada {resp.status}")
+    except error.HTTPError as e:
+        eprint(f"custom-esc: error HTTP {e.code} al enviar el evento: {e.read().decode('utf-8', 'replace')[:300]}")
+        return 1
+    except Exception as e:
+        eprint(f"custom-esc: no se pudo enviar el evento: {e}")
+        return 1
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -13,7 +13,7 @@ import { PolicyEngine } from "../policy.js";
 import { Gateway } from "../gateway.js";
 import { runScanInitiate, runScanStop } from "../scan.js";
 import { OAuth, OAuthError } from "../oauth.js";
-import { IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn } from "../schemas.js";
+import { IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
 import { analyzeLog, analyzeEmailHeaders, containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "../incident.js";
 import { parseManifest, checkVulnerabilities } from "../supplychain.js";
 import { runIncidentAssistant, runAssessmentAssistant, runIncidentDraftAssistant, runAssessmentDraftAssistant, aiActor, testApiKey, listModels, type Provider } from "../ai.js";
@@ -21,8 +21,6 @@ import { sendAlertIfDue } from "../alerts.js";
 import { redact } from "../redact.js";
 import { markdownToPdf } from "../pdf.js";
 import { Auth, WEB_ROLES, type Session, type WebRole } from "./auth.js";
-import { completeGoogleWorkspaceAuthorization, disconnectGoogleWorkspace, googleWorkspaceAuthorizationUrl, googleWorkspaceConfigured, syncGoogleWorkspaceLoginEvents } from "../google_workspace.js";
-import { completeMicrosoftEntraAuthorization, disconnectMicrosoftEntra, microsoftEntraAuthorizationUrl, microsoftEntraConfigured, syncMicrosoftEntraSignInLogs } from "../microsoft_entra.js";
 
 const COOKIE = "esc_session";
 const MAX_BODY = 200_000;
@@ -103,8 +101,6 @@ export function createApi(ctx: ApiCtx) {
   const modules = ctx.modules ?? builtinModules();
   const policy = ctx.policy ?? new PolicyEngine(store, { manifests: new Map([...modules].map(([k, m]) => [k, m.manifest])) });
   const gateway = ctx.gateway ?? new Gateway(policy);
-  const googleEnv = { clientId: process.env.GOOGLE_WORKSPACE_CLIENT_ID, clientSecret: process.env.GOOGLE_WORKSPACE_CLIENT_SECRET, redirectUri: process.env.GOOGLE_WORKSPACE_REDIRECT_URI };
-  const microsoftEnv = { clientId: process.env.MICROSOFT_ENTRA_CLIENT_ID, clientSecret: process.env.MICROSOFT_ENTRA_CLIENT_SECRET, redirectUri: process.env.MICROSOFT_ENTRA_REDIRECT_URI, tenantId: process.env.MICROSOFT_ENTRA_TENANT_ID };
   const routes: Route[] = [];
   const route = (method: string, path: string, roles: WebRole[], h: Handler) => routes.push({ method, re: new RegExp(`^${path.replace(/:id/g, "([0-9a-fA-F-]{36})")}$`), roles, h });
   const who = (s: Session) => ({ actor: s.user.username, role: s.user.role as WebRole });
@@ -457,44 +453,8 @@ export function createApi(ctx: ApiCtx) {
     return { ok: true };
   });
 
-  /* ---------- Integraciones entrantes ---------- */
-  route("GET", "/api/integrations", CAN.integrationsConfig, async () => ({ integrations: await store.listSecurityIntegrations(), events: await store.listSecurityEvents(100), googleWorkspace: { configured: googleWorkspaceConfigured(googleEnv), ...(await store.googleWorkspaceStatus()) }, microsoftEntra: { configured: microsoftEntraConfigured(microsoftEnv), ...(await store.microsoftEntraStatus()) } }));
-  route("POST", "/api/google-workspace/connect", CAN.integrationsConfig, async ({ s }) => ({ authorizationUrl: await googleWorkspaceAuthorizationUrl(store, googleEnv, s.user.username) }));
-  route("POST", "/api/google-workspace/sync", CAN.integrationsConfig, async ({ s }) => {
-    try {
-      const result = await syncGoogleWorkspaceLoginEvents(store, googleEnv);
-      await store.audit({ actor: s.user.username, role: s.user.role as WebRole, action: "google_workspace:events_synced", payload: { received: result.received, scanned: result.scanned } });
-      return result;
-    } catch (e) {
-      const message = (e as Error).message;
-      const connection = await store.getGoogleWorkspaceCredentials().catch(() => null);
-      if (connection) await store.markGoogleWorkspaceSync(connection.integrationId, message);
-      throw new HttpError(502, "GOOGLE_WORKSPACE_SYNC", message);
-    }
-  });
-  route("POST", "/api/google-workspace/disconnect", CAN.integrationsConfig, async ({ s }) => {
-    await disconnectGoogleWorkspace(store);
-    await store.audit({ actor: s.user.username, role: s.user.role as WebRole, action: "google_workspace:revoked_by_authorizer" });
-    return { ok: true };
-  });
-  route("POST", "/api/microsoft-entra/connect", CAN.integrationsConfig, async ({ s }) => ({ authorizationUrl: await microsoftEntraAuthorizationUrl(store, microsoftEnv, s.user.username) }));
-  route("POST", "/api/microsoft-entra/sync", CAN.integrationsConfig, async ({ s }) => {
-    try {
-      const result = await syncMicrosoftEntraSignInLogs(store, microsoftEnv);
-      await store.audit({ actor: s.user.username, role: s.user.role as WebRole, action: "microsoft_entra:events_synced", payload: { received: result.received, scanned: result.scanned } });
-      return result;
-    } catch (e) {
-      const message = (e as Error).message;
-      const connection = await store.getMicrosoftEntraCredentials().catch(() => null);
-      if (connection) await store.markMicrosoftEntraSync(connection.integrationId, message);
-      throw new HttpError(502, "MICROSOFT_ENTRA_SYNC", message);
-    }
-  });
-  route("POST", "/api/microsoft-entra/disconnect", CAN.integrationsConfig, async ({ s }) => {
-    await disconnectMicrosoftEntra(store);
-    await store.audit({ actor: s.user.username, role: s.user.role as WebRole, action: "microsoft_entra:revoked_by_authorizer" });
-    return { ok: true };
-  });
+  /* ---------- Integraciones entrantes y correlación ---------- */
+  route("GET", "/api/integrations", CAN.integrationsConfig, async () => ({ integrations: await store.listSecurityIntegrations(), events: await store.listSecurityEvents(100) }));
   route("POST", "/api/integrations", CAN.integrationsConfig, async ({ s, body, req }) => {
     const input = SecurityIntegrationCreateIn.parse(body);
     const created = await store.createSecurityIntegration(input, s.user.username);
@@ -510,6 +470,11 @@ export function createApi(ctx: ApiCtx) {
   route("POST", "/api/integrations/:id/enabled", CAN.integrationsConfig, async ({ s, params, body }) => {
     if (typeof body.enabled !== "boolean") throw new HttpError(400, "VALIDATION", "Indica si la integración debe quedar activa.");
     if (!await store.setSecurityIntegrationEnabled(params[0], body.enabled, s.user.username)) throw new HttpError(404, "NOT_FOUND", "La integración no existe.");
+    return { ok: true };
+  });
+  route("POST", "/api/integrations/:id/attribution", CAN.integrationsConfig, async ({ s, params, body }) => {
+    const input = SecurityIntegrationAttributionIn.parse(body);
+    if (!await store.setSecurityIntegrationAttribution(params[0], input, s.user.username)) throw new HttpError(404, "NOT_FOUND", "La integración no existe.");
     return { ok: true };
   });
 
@@ -553,30 +518,6 @@ export function createApi(ctx: ApiCtx) {
   /* ---------- Despacho ---------- */
   return async function handle(req: http.IncomingMessage, res: http.ServerResponse, path: string, query: URLSearchParams) {
     try {
-      if (path === "/api/google-workspace/callback") {
-        if (req.method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "Método no permitido.");
-        let result = "error";
-        try {
-          await completeGoogleWorkspaceAuthorization(store, googleEnv, { code: query.get("code") ?? undefined, state: query.get("state") ?? undefined, error: query.get("error") ?? undefined });
-          result = "connected";
-        } catch (e) {
-          console.warn("No se completó el consentimiento de Google Workspace:", (e as Error).message);
-        }
-        res.writeHead(302, { Location: `/app/?googleWorkspace=${result}#/configuracion`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
-        return void res.end();
-      }
-      if (path === "/api/microsoft-entra/callback") {
-        if (req.method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "Método no permitido.");
-        let result = "error";
-        try {
-          await completeMicrosoftEntraAuthorization(store, microsoftEnv, { code: query.get("code") ?? undefined, state: query.get("state") ?? undefined, error: query.get("error") ?? undefined, errorDescription: query.get("error_description") ?? undefined });
-          result = "connected";
-        } catch (e) {
-          console.warn("No se completó el consentimiento de Microsoft Entra ID:", (e as Error).message);
-        }
-        res.writeHead(302, { Location: `/app/?microsoftEntra=${result}#/configuracion`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
-        return void res.end();
-      }
       const mutating = req.method !== "GET" && req.method !== "HEAD";
       if (mutating && !originOk(req)) throw new HttpError(403, "BAD_ORIGIN", "Origen no permitido.");
 

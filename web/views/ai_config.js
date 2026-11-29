@@ -67,79 +67,16 @@ function integrationsPanel(initial) {
   const message = h("div", {});
   const name = h("input", { type: "text", maxlength: "100", placeholder: "Ej.: Wazuh del servidor principal", autocomplete: "off" });
   const provider = h("select", {}, [
+    ["wazuh", "Wazuh"],
     ["generic", "Webhook compatible (genérico)"],
-    ["wazuh", "Wazuh (requiere adaptador)"],
-    ["cloudflare", "Cloudflare (requiere adaptador)"], ["other", "Otro proveedor"],
+    ["cloudflare", "Cloudflare (aún sin guía de integración)"], ["other", "Otro proveedor"],
   ].map(([v, label]) => h("option", { value: v }, label)));
+  const organization = h("input", { type: "text", maxlength: "200", placeholder: "Cliente/organización dueña de esta fuente", autocomplete: "off" });
+  const contactName = h("input", { type: "text", maxlength: "200", placeholder: "Nombre del contacto", autocomplete: "off" });
+  const contactEmail = h("input", { type: "email", maxlength: "200", placeholder: "correo@cliente.com", autocomplete: "off" });
   const list = h("div", { class: "stack" });
   const events = h("div", { class: "stack" });
-  let google = initial.googleWorkspace;
-  const googleStatus = h("p", { class: "muted" });
-  const googleControls = h("div", { class: "row" });
-  const googleFeedback = h("p", { class: "muted", role: "status" });
-  const callbackResult = new URLSearchParams(location.search).get("googleWorkspace");
-  if (callbackResult === "connected") googleFeedback.textContent = "Google Workspace quedó conectado.";
-  const refreshGoogle = async () => { const r = await api("GET", "/api/integrations"); state = r; google = r.googleWorkspace; render(); };
 
-  let microsoft = initial.microsoftEntra;
-  const microsoftStatus = h("p", { class: "muted" });
-  const microsoftControls = h("div", { class: "row" });
-  const microsoftFeedback = h("p", { class: "muted", role: "status" });
-  const microsoftCallbackResult = new URLSearchParams(location.search).get("microsoftEntra");
-  if (microsoftCallbackResult === "connected") microsoftFeedback.textContent = "Microsoft Entra ID quedó conectado.";
-  const refreshMicrosoft = async () => { const r = await api("GET", "/api/integrations"); state = r; microsoft = r.microsoftEntra; render(); };
-  const renderMicrosoft = () => {
-    microsoftStatus.textContent = !microsoft.configured
-      ? "La conexión con Microsoft todavía no está disponible. Contacta al equipo que administra la plataforma."
-      : microsoft.connected ? `Conectada: ${microsoft.upn}. Permiso: lectura de registros de inicio de sesión (auditLogs/signIns).`
-        : "Conecta una cuenta administradora de Microsoft Entra ID. Solo se solicitará lectura de los registros de auditoría de accesos.";
-    if (microsoft.lastSyncAt) microsoftStatus.textContent += ` Última consulta: ${fmtDate(microsoft.lastSyncAt)}.`;
-    if (microsoft.lastSyncError) { microsoftStatus.textContent += ` Error: ${microsoft.lastSyncError}`; microsoftStatus.className = "err"; }
-    else microsoftStatus.className = "muted";
-    microsoftControls.replaceChildren();
-    if (!microsoft.connected) microsoftControls.append(h("button", { class: "btn primary", disabled: !microsoft.configured, onclick: async () => {
-      try { const r = await api("POST", "/api/microsoft-entra/connect", {}); location.assign(r.authorizationUrl); }
-      catch (e) { microsoftFeedback.textContent = e.message; microsoftFeedback.className = "err"; }
-    } }, "Conectar con Microsoft Entra ID"));
-    else {
-      microsoftControls.append(h("button", { class: "btn primary", onclick: async () => {
-        microsoftFeedback.textContent = "Consultando registros de Microsoft…"; microsoftFeedback.className = "muted";
-        try { const r = await api("POST", "/api/microsoft-entra/sync", {}); microsoftFeedback.textContent = `Consulta completada: ${r.received} evento(s) nuevo(s) de ${r.scanned} registros.`; microsoftFeedback.className = ""; await refreshMicrosoft(); }
-        catch (e) { microsoftFeedback.textContent = e.message; microsoftFeedback.className = "err"; await refreshMicrosoft().catch(() => {}); }
-      } }, "Actualizar eventos"));
-      microsoftControls.append(h("button", { class: "btn", onclick: async () => {
-        if (!confirm("¿Desconectar Microsoft Entra ID?")) return;
-        try { await api("POST", "/api/microsoft-entra/disconnect", {}); microsoftFeedback.textContent = "Microsoft Entra ID se desconectó."; microsoftFeedback.className = "muted"; await refreshMicrosoft(); }
-        catch (e) { microsoftFeedback.textContent = e.message; microsoftFeedback.className = "err"; }
-      } }, "Desconectar"));
-    }
-  };
-  const renderGoogle = () => {
-    googleStatus.textContent = !google.configured
-      ? "La conexión con Google todavía no está disponible. Contacta al equipo que administra la plataforma."
-      : google.connected ? `Conectada: ${google.email}. Permiso: lectura de auditoría de inicios de sesión.`
-        : "Conecta una cuenta administradora de Google Workspace. Solo se solicitará lectura de los registros de auditoría.";
-    if (google.lastSyncAt) googleStatus.textContent += ` Última consulta: ${fmtDate(google.lastSyncAt)}.`;
-    if (google.lastSyncError) { googleStatus.textContent += ` Error: ${google.lastSyncError}`; googleStatus.className = "err"; }
-    else googleStatus.className = "muted";
-    googleControls.replaceChildren();
-    if (!google.connected) googleControls.append(h("button", { class: "btn primary", disabled: !google.configured, onclick: async () => {
-      try { const r = await api("POST", "/api/google-workspace/connect", {}); location.assign(r.authorizationUrl); }
-      catch (e) { googleFeedback.textContent = e.message; googleFeedback.className = "err"; }
-    } }, "Conectar con Google Workspace"));
-    else {
-      googleControls.append(h("button", { class: "btn primary", onclick: async () => {
-        googleFeedback.textContent = "Consultando registros de Google…"; googleFeedback.className = "muted";
-        try { const r = await api("POST", "/api/google-workspace/sync", {}); googleFeedback.textContent = `Consulta completada: ${r.received} evento(s) nuevo(s) de ${r.scanned} registros.`; googleFeedback.className = ""; await refreshGoogle(); }
-        catch (e) { googleFeedback.textContent = e.message; googleFeedback.className = "err"; await refreshGoogle().catch(() => {}); }
-      } }, "Actualizar eventos"));
-      googleControls.append(h("button", { class: "btn", onclick: async () => {
-        if (!confirm("¿Desconectar y revocar el acceso de Google Workspace?")) return;
-        try { await api("POST", "/api/google-workspace/disconnect", {}); googleFeedback.textContent = "Google Workspace se desconectó."; googleFeedback.className = "muted"; await refreshGoogle(); }
-        catch (e) { googleFeedback.textContent = e.message; googleFeedback.className = "err"; }
-      } }, "Desconectar"));
-    }
-  };
   const reveal = (endpoint, secret) => {
     const key = h("code", {}, secret);
     const box = panel("Guarda la clave ahora", h("div", { class: "body stack" },
@@ -149,13 +86,26 @@ function integrationsPanel(initial) {
     message.replaceChildren(box);
     box.scrollIntoView?.({ behavior: "smooth", block: "center" });
   };
+  const editAttribution = async (it) => {
+    const org = prompt("Cliente/organización dueña de esta fuente:", it.organization ?? "");
+    if (org === null) return;
+    const cName = prompt("Nombre de contacto:", it.contactName ?? "");
+    if (cName === null) return;
+    const cEmail = prompt("Correo de contacto:", it.contactEmail ?? "");
+    if (cEmail === null) return;
+    try {
+      await api("POST", `/api/integrations/${it.id}/attribution`, { organization: org.trim() || null, contactName: cName.trim() || null, contactEmail: cEmail.trim() || null });
+      await reload(); toast("Atribución actualizada.");
+    } catch (e) { toast(e.issues?.map(i => i.message).join(" ") || e.message, true); }
+  };
   const render = () => {
-    const genericIntegrations = state.integrations.filter(it => it.provider !== "google_workspace" && it.provider !== "microsoft");
-    list.replaceChildren(...(genericIntegrations.length ? genericIntegrations.map((it) => panel(it.name,
+    list.replaceChildren(...(state.integrations.length ? state.integrations.map((it) => panel(it.name,
       h("div", { class: "body stack" },
         h("p", {}, `${it.provider} · ${it.enabled ? "Activa" : "Desactivada"} · clave termina en …${it.secretLast4}`),
+        h("p", {}, it.organization ? `Cliente: ${it.organization}${it.contactName ? ` · ${it.contactName}` : ""}${it.contactEmail ? ` · ${it.contactEmail}` : ""}` : "Sin cliente asignado todavía: si se correlacionan señales, el incidente se abrirá sin atribuir hasta que la completes."),
         h("p", { class: "muted" }, `Endpoint: ${location.origin}/hooks/security/${it.id}`),
         h("div", { class: "row" },
+          h("button", { class: "btn small", onclick: () => editAttribution(it) }, it.organization ? "Editar cliente" : "Asignar cliente"),
           h("button", { class: "btn small", onclick: async () => {
             try { const r = await api("POST", `/api/integrations/${it.id}/rotate`, {}); reveal(`${location.origin}/hooks/security/${it.id}`, r.secret); await reload(); }
             catch (e) { toast(e.message, true); }
@@ -165,31 +115,35 @@ function integrationsPanel(initial) {
             catch (e) { toast(e.message, true); }
           } }, it.enabled ? "Desactivar" : "Activar"))))) : [h("p", { class: "muted" }, "Aún no hay fuentes conectadas.")]));
     events.replaceChildren(...(state.events.length ? state.events.slice(0, 25).map((ev) => panel(ev.title,
-      h("div", { class: "body stack" }, h("p", {}, `${ev.severity.toUpperCase()} · ${ev.category} · ${ev.integrationName}${ev.asset ? ` · ${ev.asset}` : ""}`), h("p", {}, ev.summary), h("p", { class: "muted" }, `Observado: ${fmtDate(ev.observedAt)} · Recibido: ${fmtDate(ev.receivedAt)}`)))) : [h("p", { class: "muted" }, "Todavía no se han recibido eventos.")]));
+      h("div", { class: "body stack" },
+        h("p", {}, `${ev.severity.toUpperCase()} · ${ev.category} · ${ev.integrationName}${ev.asset ? ` · ${ev.asset}` : ""}`),
+        h("p", {}, ev.summary),
+        ev.incidentId ? h("p", {}, h("a", { href: `#/incidentes/${ev.incidentId}` }, "→ Correlacionado en un incidente")) : h("p", { class: "muted" }, "Sin correlacionar todavía (señal aislada)."),
+        h("p", { class: "muted" }, `Observado: ${fmtDate(ev.observedAt)} · Recibido: ${fmtDate(ev.receivedAt)}`)))) : [h("p", { class: "muted" }, "Todavía no se han recibido eventos.")]));
   };
   const reload = async () => { state = await api("GET", "/api/integrations"); render(); };
   const create = async () => {
-    try { const r = await api("POST", "/api/integrations", { name: name.value.trim(), provider: provider.value }); name.value = ""; await reload(); reveal(r.endpoint, r.secret); toast("Fuente creada."); }
-    catch (e) { toast(e.issues?.map(i => i.message).join(" ") || e.message, true); }
+    try {
+      const r = await api("POST", "/api/integrations", { name: name.value.trim(), provider: provider.value, organization: organization.value.trim() || undefined, contactName: contactName.value.trim() || undefined, contactEmail: contactEmail.value.trim() || undefined });
+      name.value = ""; organization.value = ""; contactName.value = ""; contactEmail.value = "";
+      await reload(); reveal(r.endpoint, r.secret); toast("Fuente creada.");
+    } catch (e) { toast(e.issues?.map(i => i.message).join(" ") || e.message, true); }
   };
-  renderGoogle();
-  renderMicrosoft();
   render();
   const example = `{"eventId":"alert-123","observedAt":"2026-11-27T14:30:00Z","severity":"high","category":"suspicious_login","title":"Inicio de sesión sospechoso","asset":"usuario@empresa.com","summary":"Inicio desde ubicación inusual","data":{"source":"proveedor"}}`;
-  return panel("Fuentes de seguridad", h("div", { class: "body stack" },
-    h("p", { class: "muted" }, "Entrada segura para alertas de EDR, correo, identidad, firewall, nube y bases de datos. Esta base recibe eventos normalizados y los registra; los conectores nativos de cada proveedor se incorporan por separado."),
-    panel("Google Workspace · accesos e inicios de sesión", h("div", { class: "body stack" },
-      h("p", { class: "muted" }, "Conecta una cuenta administradora de Google Workspace para consultar los registros de acceso. Solo se solicitará autorización de lectura; no accede al contenido de Gmail ni modifica cuentas. No funciona con Gmail personal."),
-      googleStatus, googleFeedback, googleControls)),
-    panel("Microsoft Entra ID · accesos e inicios de sesión", h("div", { class: "body stack" },
-      h("p", { class: "muted" }, "Conecta una cuenta administradora de Microsoft Entra ID (Azure AD) para consultar los registros de inicio de sesión. Solo se solicitará autorización de lectura; no modifica usuarios ni directivas. Requiere licencia Microsoft Entra ID P1 o P2 para que la organización tenga el historial de auditLogs/signIns."),
-      microsoftStatus, microsoftFeedback, microsoftControls)),
-    panel("Cuenta Google personal · revisar seguridad", h("div", { class: "body stack" },
-      h("p", { class: "muted" }, "Las cuentas Gmail personales no ofrecen a esta plataforma un registro API de inicios de sesión. Revisa actividad reciente, dispositivos y alertas directamente en la página oficial de Seguridad de Google."),
-      h("a", { class: "btn", href: "https://myaccount.google.com/security", target: "_blank", rel: "noopener noreferrer" }, "Abrir Seguridad de la cuenta de Google"),
-      h("p", { class: "hint" }, "Si recibiste una alerta o encuentras actividad sospechosa, cambia la contraseña desde Google, cierra sesiones desconocidas y activa la verificación en dos pasos. La plataforma no pide tu contraseña ni códigos."))),
-    h("div", { class: "row" }, name, provider, h("button", { class: "btn primary", onclick: create }, "Añadir fuente")),
-    h("details", {}, h("summary", {}, "Formato de evento esperado"), h("p", {}, "La petición debe ser POST application/json y estar firmada con HMAC-SHA256. El identificador del evento debe ser único por fuente para evitar duplicados."), h("pre", {}, example)),
+  return panel("Fuentes de seguridad y correlación", h("div", { class: "body stack" },
+    h("p", { class: "muted" }, "Entrada segura para alertas de EDR, identidad, correo, firewall y nube. Cada fuente firma sus eventos con HMAC-SHA256; cuando varias señales coherentes del mismo activo aparecen en una ventana de 60 minutos, el motor de correlación abre (o alimenta) un incidente automáticamente, con la evidencia ya adjunta para que una persona lo clasifique y decida. Ninguna acción de contención se ejecuta sola: eso sigue exigiendo siempre un plan aprobado por un humano."),
+    h("p", { class: "muted" }, "Asigna el cliente/organización de cada fuente para que, si se correlaciona un incidente, quede atribuido desde el inicio en vez de llegar como \"sin asignar\"."),
+    h("div", { class: "row" }, name, provider),
+    h("div", { class: "row" }, organization, contactName, contactEmail),
+    h("div", { class: "row" }, h("button", { class: "btn primary", onclick: create }, "Añadir fuente")),
+    h("details", {}, h("summary", {}, "Conectar un agente Wazuh (recomendado)"),
+      h("p", {}, "1. Crea arriba una fuente con proveedor \"Wazuh\" y guarda la clave HMAC que se muestra una sola vez."),
+      h("p", {}, "2. En el manager de Wazuh, copia ", h("code", {}, "integrations/wazuh/custom-esc.py"), " del repositorio a ", h("code", {}, "/var/ossec/integrations/custom-esc.py"), " y crea el envoltorio ejecutable ", h("code", {}, "/var/ossec/integrations/custom-esc"), " (ver README del repositorio para el script exacto); dales permisos de ejecución al usuario \"wazuh\"."),
+      h("p", {}, "3. Agrega a ", h("code", {}, "/var/ossec/etc/ossec.conf"), " (y reinicia el manager):"),
+      h("pre", {}, `<integration>\n  <name>custom-esc</name>\n  <hook_url>${location.origin}/hooks/security/<ID-DE-LA-FUENTE></hook_url>\n  <api_key><CLAVE-HMAC-MOSTRADA-AL-CREAR></api_key>\n  <alert_format>json</alert_format>\n  <level>7</level>\n</integration>`),
+      h("p", { class: "hint" }, "El nivel 7 es solo un punto de partida (evita saturar con ruido de bajo nivel); cada regla de Wazuh define su propio nivel de 0 a 16.")),
+    h("details", {}, h("summary", {}, "Formato de evento esperado (webhook genérico u otra fuente)"), h("p", {}, "La petición debe ser POST application/json y estar firmada con HMAC-SHA256. El identificador del evento debe ser único por fuente para evitar duplicados. El campo \"asset\" (host, usuario, IP…) es el que usa el motor de correlación para agrupar señales."), h("pre", {}, example)),
     message, list, h("h3", {}, "Eventos recibidos"), events));
 }
 

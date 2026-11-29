@@ -88,19 +88,19 @@ export class Store {
 
 
   /* ---------- Incidentes (Respuesta a Incidentes / Defensa Activa) ---------- */
-  async createIncident(input: { organization: string; contactName: string; contactEmail: string; summary: string; affectedAssets: string[]; types?: string[]; containmentTargets?: string[] }, createdBy: string, fetchImpl: AlertFetchFn = fetch) {
-    const id = randomUUID(), createdAt = new Date().toISOString(), types = input.types ?? [], containmentTargets = input.containmentTargets ?? [];
+  async createIncident(input: { organization: string; contactName: string; contactEmail: string; summary: string; affectedAssets: string[]; types?: string[]; containmentTargets?: string[]; source?: "manual" | "correlation" }, createdBy: string, fetchImpl: AlertFetchFn = fetch) {
+    const id = randomUUID(), createdAt = new Date().toISOString(), types = input.types ?? [], containmentTargets = input.containmentTargets ?? [], source = input.source ?? "manual";
     await this.db.query(
-      `insert into public.incidents (id, organization, contact_name, contact_email, summary, affected_assets, types, containment_targets, created_by, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [id, input.organization, input.contactName, input.contactEmail, input.summary, JSON.stringify(input.affectedAssets), types, containmentTargets, createdBy, createdAt]);
-    await this.audit({ actor: createdBy, role: "authorizer", action: "incident:open", assessmentId: id, payload: { organization: input.organization, types, containmentTargets } });
+      `insert into public.incidents (id, organization, contact_name, contact_email, summary, affected_assets, types, containment_targets, source, created_by, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [id, input.organization, input.contactName, input.contactEmail, input.summary, JSON.stringify(input.affectedAssets), types, containmentTargets, source, createdBy, createdAt]);
+    await this.audit({ actor: createdBy, role: source === "correlation" ? "agent" : "authorizer", action: source === "correlation" ? "incident:auto_opened_by_correlation" : "incident:open", assessmentId: id, payload: { organization: input.organization, types, containmentTargets, source } });
     await sendAlertIfDue(this, { kind: "incident_open", title: `Incidente abierto: ${input.organization}`, incidentId: id }, fetchImpl);
-    return { id, status: "open" as const, createdAt, createdBy, ...input, types, containmentTargets };
+    return { id, status: "open" as const, createdAt, createdBy, ...input, types, containmentTargets, source };
   }
 
   private incidentRow(r: any) {
     return { id: r.id, organization: r.organization, contactName: r.contact_name, contactEmail: r.contact_email, summary: r.summary,
-      affectedAssets: r.affected_assets, types: r.types ?? [], containmentTargets: r.containment_targets ?? [], status: r.status, createdBy: r.created_by, createdAt: iso(r.created_at), closedAt: r.closed_at ? iso(r.closed_at) : null };
+      affectedAssets: r.affected_assets, types: r.types ?? [], containmentTargets: r.containment_targets ?? [], status: r.status, source: r.source ?? "manual", createdBy: r.created_by, createdAt: iso(r.created_at), closedAt: r.closed_at ? iso(r.closed_at) : null };
   }
 
   /** El humano marca o ajusta los tipos de incidente (check-out); nunca se llama automáticamente desde la detección. */
@@ -236,17 +236,19 @@ export class Store {
   /* ---------- Integraciones entrantes (telemetría defensiva) ---------- */
   private integrationsEncKey() { return createHash("sha256").update(Buffer.concat([this.signingKey, Buffer.from("security-integrations-enc-v1")])).digest(); }
 
-  async createSecurityIntegration(input: { name: string; provider: string }, actor: string) {
+  async createSecurityIntegration(input: { name: string; provider: string; organization?: string; contactName?: string; contactEmail?: string }, actor: string) {
     const id = randomUUID();
     const secret = newToken();
     const enc = encryptSecret(secret, this.integrationsEncKey());
-    const row = (await this.db.query("insert into public.security_integrations (id,name,provider,secret_enc,secret_last4,created_by) values ($1,$2,$3,$4,$5,$6) returning id,name,provider,enabled,created_at", [id, input.name, input.provider, enc, secret.slice(-4), actor]))[0];
-    await this.audit({ actor, role: "authorizer", action: "integration:created", payload: { integrationId: id, name: input.name, provider: input.provider } });
-    return { id: row.id, name: row.name, provider: row.provider, enabled: row.enabled, createdAt: iso(row.created_at), secret };
+    const row = (await this.db.query("insert into public.security_integrations (id,name,provider,organization,contact_name,contact_email,secret_enc,secret_last4,created_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id,name,provider,organization,contact_name,contact_email,enabled,created_at",
+      [id, input.name, input.provider, input.organization ?? null, input.contactName ?? null, input.contactEmail ?? null, enc, secret.slice(-4), actor]))[0];
+    await this.audit({ actor, role: "authorizer", action: "integration:created", payload: { integrationId: id, name: input.name, provider: input.provider, organization: input.organization ?? null } });
+    return { id: row.id, name: row.name, provider: row.provider, organization: row.organization, contactName: row.contact_name, contactEmail: row.contact_email, enabled: row.enabled, createdAt: iso(row.created_at), secret };
   }
 
   async listSecurityIntegrations() {
-    return (await this.db.query("select id,name,provider,enabled,secret_last4,created_by,created_at,updated_at from public.security_integrations order by created_at desc")).map(r => ({ id: r.id, name: r.name, provider: r.provider, enabled: r.enabled, secretLast4: r.secret_last4, createdBy: r.created_by, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) }));
+    return (await this.db.query("select id,name,provider,organization,contact_name,contact_email,enabled,secret_last4,created_by,created_at,updated_at from public.security_integrations order by created_at desc"))
+      .map(r => ({ id: r.id, name: r.name, provider: r.provider, organization: r.organization, contactName: r.contact_name, contactEmail: r.contact_email, enabled: r.enabled, secretLast4: r.secret_last4, createdBy: r.created_by, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) }));
   }
 
   async rotateSecurityIntegrationSecret(id: string, actor: string) {
@@ -265,12 +267,20 @@ export class Store {
     return true;
   }
 
+  /** Se corrige o completa después de crear la fuente, p. ej. cuando al conectar un cliente todavía no se tenía su contacto. */
+  async setSecurityIntegrationAttribution(id: string, input: { organization: string | null; contactName: string | null; contactEmail: string | null }, actor: string) {
+    const rows = await this.db.query("update public.security_integrations set organization=$2,contact_name=$3,contact_email=$4,updated_at=now() where id=$1 returning id", [id, input.organization, input.contactName, input.contactEmail]);
+    if (!rows.length) return false;
+    await this.audit({ actor, role: "authorizer", action: "integration:attribution_set", payload: { integrationId: id, organization: input.organization } });
+    return true;
+  }
+
   /** Verifica firma HMAC antes de validar y almacenar el evento. Rechaza timestamps fuera de ±5 min. */
   async ingestSecurityEvent(id: string, timestamp: string, signature: string, rawBody: string, event: {
     eventId: string; observedAt: string; severity: string; category: string; title: string;
     asset?: string; summary: string; data?: unknown;
   }) {
-    const source = (await this.db.query("select provider,secret_enc from public.security_integrations where id=$1 and enabled=true", [id]))[0];
+    const source = (await this.db.query("select provider,organization,contact_name,contact_email,secret_enc from public.security_integrations where id=$1 and enabled=true", [id]))[0];
     if (!source) return { status: "unavailable" as const };
     const ts = Number(timestamp);
     if (!Number.isFinite(ts) || Math.abs(Date.now() - ts * 1000) > 5 * 60_000) return { status: "invalid_timestamp" as const };
@@ -288,186 +298,66 @@ export class Store {
     const inserted = await this.db.query("insert into public.security_events (integration_id,external_event_id,observed_at,severity,category,title,asset,summary,event_data) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (integration_id,external_event_id) do nothing returning id", [id, safeEventId, event.observedAt, event.severity, safeCategory, safeTitle, safeAsset ?? null, safeSummary, JSON.stringify(safeData)]);
     if (!inserted.length) return { status: "duplicate" as const };
     await this.audit({ actor: `integration:${id}`, role: "agent", action: "security:event_received", payload: { integrationId: id, provider: source.provider, eventId: safeEventId, severity: event.severity, category: safeCategory, title: safeTitle, asset: safeAsset } });
-    return { status: "accepted" as const, eventId: inserted[0].id };
+    let correlation: { incidentId: string; created: boolean } | null = null;
+    if (safeAsset) {
+      try { correlation = await this.correlateSecurityEvent({ integrationId: id, organization: source.organization, contactName: source.contact_name, contactEmail: source.contact_email, asset: safeAsset }); }
+      catch (e) { console.error("el motor de correlación falló (el evento ya quedó guardado):", (e as Error).message); }
+    }
+    return { status: "accepted" as const, eventId: inserted[0].id, incidentId: correlation?.incidentId ?? null };
+  }
+
+  /**
+   * Motor de correlación determinista (nunca la IA): agrupa eventos no resueltos del mismo activo dentro de
+   * una ventana de 60 minutos. Una señal aislada se queda en la bandeja de eventos como posible ruido; varias
+   * señales coherentes sobre el mismo activo sí abren (o alimentan) un incidente para que una persona investigue.
+   * Las acciones de contención siguen exigiendo siempre un plan aprobado por un humano; esto solo decide cuándo
+   * vale la pena abrir el expediente, nunca qué hacer con él.
+   */
+  private async correlateSecurityEvent(ctx: { integrationId: string; organization: string | null; contactName: string | null; contactEmail: string | null; asset: string }) {
+    const WINDOW = "60 minutes";
+    const related = await this.db.query(
+      `select id,severity,category,title,summary,observed_at,incident_id from public.security_events
+       where asset=$1 and observed_at > now() - interval '${WINDOW}' order by observed_at asc`, [ctx.asset]);
+    const weight = (s: string) => ({ info: 0, low: 1, medium: 2, high: 3, critical: 4 }[s] ?? 0);
+    const highPlus = related.filter(r => weight(r.severity) >= 3).length;
+    const mediumPlus = related.filter(r => weight(r.severity) >= 2).length;
+    const anyCritical = related.some(r => r.severity === "critical");
+    const triggered = anyCritical || highPlus >= 2 || mediumPlus >= 4;
+    if (!triggered) return null;
+
+    const unlinked = related.filter(r => !r.incident_id);
+    if (!unlinked.length) return null; // ya estaban todos atados a un incidente
+
+    const existing = (await this.db.query(
+      `select id from public.incidents where status <> 'closed' and affected_assets @> $1::jsonb order by created_at desc limit 1`,
+      [JSON.stringify([ctx.asset])]))[0];
+
+    let incidentId: string; let created = false;
+    if (existing) {
+      incidentId = existing.id;
+    } else {
+      const count = unlinked.length;
+      const worst = unlinked.reduce((a, r) => weight(r.severity) > weight(a.severity) ? r : a, unlinked[0]);
+      const summary = `Abierto automáticamente por el motor de correlación: ${count} señal(es) relacionada(s) con "${ctx.asset}" en los últimos 60 minutos (la más grave: ${worst.title}). Revisa la evidencia adjunta y clasifica el incidente.`;
+      const incident = await this.createIncident({
+        organization: ctx.organization ?? `Fuente sin atribuir (${ctx.integrationId.slice(0, 8)})`,
+        contactName: ctx.contactName ?? "Pendiente de asignar",
+        contactEmail: ctx.contactEmail ?? "sin-contacto@pendiente.local",
+        summary, affectedAssets: [ctx.asset], source: "correlation",
+      }, "system:correlation_engine");
+      incidentId = incident.id; created = true;
+    }
+    for (const r of unlinked) {
+      await this.db.query("update public.security_events set incident_id=$2 where id=$1", [r.id, incidentId]);
+      await this.addIncidentEvidence(incidentId, { kind: "security_event", description: r.title, redactedContent: `[${r.observed_at}] (${r.severity}/${r.category}) ${r.summary}`, iocs: { asset: ctx.asset, securityEventId: r.id } }, "system:correlation_engine");
+    }
+    if (!created) await this.audit({ actor: "system:correlation_engine", role: "agent", action: "incident:evidence_added_by_correlation", assessmentId: incidentId, payload: { asset: ctx.asset, events: unlinked.length } });
+    return { incidentId, created };
   }
 
   async listSecurityEvents(limit = 100) {
-    return (await this.db.query("select e.id,e.external_event_id,e.observed_at,e.severity,e.category,e.title,e.asset,e.summary,e.received_at,i.name integration_name,i.provider from public.security_events e join public.security_integrations i on i.id=e.integration_id order by e.received_at desc limit $1", [limit])).map(r => ({ id: r.id, externalEventId: r.external_event_id, observedAt: iso(r.observed_at), severity: r.severity, category: r.category, title: r.title, asset: r.asset, summary: r.summary, receivedAt: iso(r.received_at), integrationName: r.integration_name, provider: r.provider }));
-  }
-
-  /* ---------- Auditoría de inicios de sesión de Google Workspace ---------- */
-  private googleEncKey() { return createHash("sha256").update(Buffer.concat([this.signingKey, Buffer.from("google-workspace-refresh-v1")])).digest(); }
-
-  async createGoogleWorkspaceOAuthState(state: string, actor: string) {
-    await this.db.query("delete from public.google_workspace_oauth_states where created_at < now() - interval '15 minutes'");
-    await this.db.query("insert into public.google_workspace_oauth_states (state_hash,created_by) values ($1,$2)", [sha256(state), actor]);
-  }
-
-  async consumeGoogleWorkspaceOAuthState(state: string): Promise<string | null> {
-    const rows = await this.db.query("delete from public.google_workspace_oauth_states where state_hash=$1 and created_at > now() - interval '15 minutes' returning created_by", [sha256(state)]);
-    return rows[0]?.created_by ?? null;
-  }
-
-  async saveGoogleWorkspaceConnection(email: string, refreshToken: string, actor: string) {
-    const existing = (await this.db.query("select integration_id from public.google_workspace_connections where id=1"))[0];
-    let integrationId = existing?.integration_id as string | undefined;
-    if (!integrationId) {
-      const prior = (await this.db.query("select id from public.security_integrations where provider='google_workspace' order by created_at desc limit 1"))[0];
-      integrationId = prior?.id as string | undefined;
-      if (integrationId) await this.db.query("update public.security_integrations set name=$2,enabled=true,updated_at=now() where id=$1", [integrationId, `Google Workspace (${email})`]);
-      else {
-        integrationId = randomUUID();
-        const unusedSecret = newToken();
-        const encryptedUnusedSecret = encryptSecret(unusedSecret, this.integrationsEncKey());
-        await this.db.query("insert into public.security_integrations (id,name,provider,secret_enc,secret_last4,created_by) values ($1,$2,'google_workspace',$3,$4,$5)",
-          [integrationId, `Google Workspace (${email})`, encryptedUnusedSecret, unusedSecret.slice(-4), actor]);
-      }
-    }
-    const refreshEnc = encryptSecret(refreshToken, this.googleEncKey());
-    await this.db.query(`insert into public.google_workspace_connections (id,integration_id,admin_email,refresh_token_enc,connected_by,last_sync_at,last_sync_error,updated_at)
-      values (1,$1,$2,$3,$4,null,null,now()) on conflict (id) do update set integration_id=excluded.integration_id,admin_email=excluded.admin_email,refresh_token_enc=excluded.refresh_token_enc,connected_by=excluded.connected_by,last_sync_at=null,last_sync_error=null,updated_at=now()`,
-      [integrationId, email.toLowerCase(), refreshEnc, actor]);
-    await this.audit({ actor, role: "authorizer", action: "google_workspace:connected", payload: { adminEmail: email.toLowerCase() } });
-  }
-
-  async googleWorkspaceStatus() {
-    const r = (await this.db.query("select admin_email,last_sync_at,last_sync_error from public.google_workspace_connections where id=1"))[0];
-    return r ? { connected: true, email: r.admin_email, lastSyncAt: r.last_sync_at ? iso(r.last_sync_at) : null, lastSyncError: r.last_sync_error ?? null } : { connected: false, email: null, lastSyncAt: null, lastSyncError: null };
-  }
-
-  async getGoogleWorkspaceCredentials(): Promise<{ integrationId: string; email: string; refreshToken: string } | null> {
-    const r = (await this.db.query("select integration_id,admin_email,refresh_token_enc from public.google_workspace_connections where id=1"))[0];
-    if (!r) return null;
-    return { integrationId: r.integration_id, email: r.admin_email, refreshToken: decryptSecret(r.refresh_token_enc, this.googleEncKey()) };
-  }
-
-  async markGoogleWorkspaceSync(integrationId: string, error: string | null) {
-    await this.db.query("update public.google_workspace_connections set last_sync_at=case when $2::text is null then now() else last_sync_at end,last_sync_error=$2,updated_at=now() where id=1 and integration_id=$1", [integrationId, error?.slice(0, 500) ?? null]);
-  }
-
-  async deleteGoogleWorkspaceConnection() {
-    const r = (await this.db.query("delete from public.google_workspace_connections where id=1 returning integration_id,connected_by"))[0];
-    if (r) {
-      await this.db.query("update public.security_integrations set enabled=false,updated_at=now() where id=$1", [r.integration_id]);
-      await this.audit({ actor: r.connected_by, role: "authorizer", action: "google_workspace:disconnected", payload: {} });
-    }
-  }
-
-  async ingestGoogleWorkspaceLoginActivities(integrationId: string, items: Array<{
-    id?: { time?: string; uniqueQualifier?: string }; actor?: { email?: string }; ipAddress?: string;
-    events?: Array<{ name?: string; type?: string; parameters?: Array<{ name?: string; value?: string; boolValue?: boolean }> }>;
-  }>) {
-    let insertedCount = 0;
-    for (const item of items.slice(0, 1000)) for (const event of (item.events ?? []).slice(0, 30)) {
-      const eventName = event.name ?? event.type ?? "login_activity";
-      const params = Object.fromEntries((event.parameters ?? []).slice(0, 40).map(p => {
-        const name = p.name ?? ""; const value = p.value ?? p.boolValue ?? null;
-        return [name, /secret|token|password|cookie|credential|code/i.test(name) ? "[REDACTED]" : typeof value === "string" ? redact(value, 300) : value];
-      }));
-      const affected = typeof params.affected_email_address === "string" ? params.affected_email_address : item.actor?.email;
-      const isSuspicious = params.is_suspicious === true || params.is_suspicious === "true";
-      const severity = /suspicious|hijacked|attack_warning|password_leak/i.test(eventName) || isSuspicious ? "high" : eventName === "login_failure" ? "medium" : eventName === "login_success" ? "info" : "low";
-      const title = eventName === "login_failure" ? "Intento de inicio de sesión fallido (Google Workspace)" : eventName === "login_success" ? "Inicio de sesión en Google Workspace" : `Actividad de acceso de Google Workspace: ${eventName}`;
-      const summary = `Evento ${eventName}${item.ipAddress ? ` desde IP ${item.ipAddress}` : ""}${event.type ? ` · tipo ${event.type}` : ""}`;
-      const eventTime = item.id?.time && Number.isFinite(Date.parse(item.id.time)) ? new Date(item.id.time).toISOString() : new Date().toISOString();
-      const sourceId = sha256(`${item.id?.uniqueQualifier ?? ""}|${item.id?.time ?? ""}|${eventName}`);
-      const safeData = { source: "google_workspace_reports", eventName, eventType: event.type ?? null, ipAddress: item.ipAddress ?? null, parameters: params };
-      const row = await this.db.query("insert into public.security_events (integration_id,external_event_id,observed_at,severity,category,title,asset,summary,event_data) values ($1,$2,$3,$4,'login',$5,$6,$7,$8) on conflict (integration_id,external_event_id) do nothing returning id",
-        [integrationId, sourceId, eventTime, severity, title, affected ? redact(affected, 300) : null, redact(summary, 1000), JSON.stringify(safeData)]);
-      if (row.length) {
-        insertedCount++;
-        await this.audit({ actor: "integration:google_workspace", role: "agent", action: "security:event_received", payload: { integrationId, provider: "google_workspace", eventId: sourceId, severity, category: "login", title } });
-      }
-    }
-    return insertedCount;
-  }
-
-  /* ---------- Auditoría de inicios de sesión de Microsoft Entra ID ---------- */
-  private microsoftEncKey() { return createHash("sha256").update(Buffer.concat([this.signingKey, Buffer.from("microsoft-entra-refresh-v1")])).digest(); }
-
-  async createMicrosoftEntraOAuthState(state: string, actor: string) {
-    await this.db.query("delete from public.microsoft_entra_oauth_states where created_at < now() - interval '15 minutes'");
-    await this.db.query("insert into public.microsoft_entra_oauth_states (state_hash,created_by) values ($1,$2)", [sha256(state), actor]);
-  }
-
-  async consumeMicrosoftEntraOAuthState(state: string): Promise<string | null> {
-    const rows = await this.db.query("delete from public.microsoft_entra_oauth_states where state_hash=$1 and created_at > now() - interval '15 minutes' returning created_by", [sha256(state)]);
-    return rows[0]?.created_by ?? null;
-  }
-
-  async saveMicrosoftEntraConnection(upn: string, refreshToken: string, actor: string) {
-    const existing = (await this.db.query("select integration_id from public.microsoft_entra_connections where id=1"))[0];
-    let integrationId = existing?.integration_id as string | undefined;
-    if (!integrationId) {
-      const prior = (await this.db.query("select id from public.security_integrations where provider='microsoft' order by created_at desc limit 1"))[0];
-      integrationId = prior?.id as string | undefined;
-      if (integrationId) await this.db.query("update public.security_integrations set name=$2,enabled=true,updated_at=now() where id=$1", [integrationId, `Microsoft Entra ID (${upn})`]);
-      else {
-        integrationId = randomUUID();
-        const unusedSecret = newToken();
-        const encryptedUnusedSecret = encryptSecret(unusedSecret, this.integrationsEncKey());
-        await this.db.query("insert into public.security_integrations (id,name,provider,secret_enc,secret_last4,created_by) values ($1,$2,'microsoft',$3,$4,$5)",
-          [integrationId, `Microsoft Entra ID (${upn})`, encryptedUnusedSecret, unusedSecret.slice(-4), actor]);
-      }
-    }
-    const refreshEnc = encryptSecret(refreshToken, this.microsoftEncKey());
-    await this.db.query(`insert into public.microsoft_entra_connections (id,integration_id,admin_upn,refresh_token_enc,connected_by,last_sync_at,last_sync_error,updated_at)
-      values (1,$1,$2,$3,$4,null,null,now()) on conflict (id) do update set integration_id=excluded.integration_id,admin_upn=excluded.admin_upn,refresh_token_enc=excluded.refresh_token_enc,connected_by=excluded.connected_by,last_sync_at=null,last_sync_error=null,updated_at=now()`,
-      [integrationId, upn.toLowerCase(), refreshEnc, actor]);
-    await this.audit({ actor, role: "authorizer", action: "microsoft_entra:connected", payload: { upn: upn.toLowerCase() } });
-  }
-
-  async microsoftEntraStatus() {
-    const r = (await this.db.query("select admin_upn,last_sync_at,last_sync_error from public.microsoft_entra_connections where id=1"))[0];
-    return r ? { connected: true, upn: r.admin_upn, lastSyncAt: r.last_sync_at ? iso(r.last_sync_at) : null, lastSyncError: r.last_sync_error ?? null } : { connected: false, upn: null, lastSyncAt: null, lastSyncError: null };
-  }
-
-  async getMicrosoftEntraCredentials(): Promise<{ integrationId: string; upn: string; refreshToken: string } | null> {
-    const r = (await this.db.query("select integration_id,admin_upn,refresh_token_enc from public.microsoft_entra_connections where id=1"))[0];
-    if (!r) return null;
-    return { integrationId: r.integration_id, upn: r.admin_upn, refreshToken: decryptSecret(r.refresh_token_enc, this.microsoftEncKey()) };
-  }
-
-  async markMicrosoftEntraSync(integrationId: string, error: string | null) {
-    await this.db.query("update public.microsoft_entra_connections set last_sync_at=case when $2::text is null then now() else last_sync_at end,last_sync_error=$2,updated_at=now() where id=1 and integration_id=$1", [integrationId, error?.slice(0, 500) ?? null]);
-  }
-
-  async deleteMicrosoftEntraConnection() {
-    const r = (await this.db.query("delete from public.microsoft_entra_connections where id=1 returning integration_id,connected_by"))[0];
-    if (r) {
-      await this.db.query("update public.security_integrations set enabled=false,updated_at=now() where id=$1", [r.integration_id]);
-      await this.audit({ actor: r.connected_by, role: "authorizer", action: "microsoft_entra:disconnected", payload: {} });
-    }
-  }
-
-  async ingestMicrosoftEntraSignIns(integrationId: string, items: Array<{
-    id?: string; createdDateTime?: string; userPrincipalName?: string; userDisplayName?: string;
-    ipAddress?: string; appDisplayName?: string; clientAppUsed?: string; riskLevelDuringSignIn?: string; riskState?: string;
-    status?: { errorCode?: number; failureReason?: string; additionalDetails?: string };
-    location?: { city?: string; countryOrRegion?: string };
-  }>) {
-    let insertedCount = 0;
-    for (const item of items.slice(0, 1000)) {
-      const failed = !!item.status?.errorCode && item.status.errorCode !== 0;
-      const risky = item.riskLevelDuringSignIn && item.riskLevelDuringSignIn !== "none" || item.riskState === "atRisk" || item.riskState === "confirmedCompromised";
-      const severity = item.riskState === "confirmedCompromised" ? "critical" : risky ? "high" : failed ? "medium" : "info";
-      const title = item.riskState === "confirmedCompromised" ? "Cuenta comprometida confirmada (Microsoft Entra ID)"
-        : risky ? "Inicio de sesión riesgoso (Microsoft Entra ID)"
-        : failed ? "Intento de inicio de sesión fallido (Microsoft Entra ID)"
-        : "Inicio de sesión en Microsoft Entra ID";
-      const place = [item.location?.city, item.location?.countryOrRegion].filter(Boolean).join(", ");
-      const summary = `${item.appDisplayName ? `App: ${item.appDisplayName}. ` : ""}${item.ipAddress ? `IP ${item.ipAddress}` : ""}${place ? ` (${place})` : ""}${failed ? `. Error: ${item.status?.failureReason ?? item.status?.errorCode}` : ""}`.trim() || "Evento de inicio de sesión.";
-      const eventTime = item.createdDateTime && Number.isFinite(Date.parse(item.createdDateTime)) ? new Date(item.createdDateTime).toISOString() : new Date().toISOString();
-      const sourceId = sha256(item.id ?? `${item.userPrincipalName ?? ""}|${item.createdDateTime ?? ""}`);
-      const safeData = { source: "microsoft_entra_signins", appDisplayName: item.appDisplayName ?? null, clientAppUsed: item.clientAppUsed ?? null, ipAddress: item.ipAddress ?? null, riskLevel: item.riskLevelDuringSignIn ?? null, riskState: item.riskState ?? null, errorCode: item.status?.errorCode ?? null };
-      const row = await this.db.query("insert into public.security_events (integration_id,external_event_id,observed_at,severity,category,title,asset,summary,event_data) values ($1,$2,$3,$4,'login',$5,$6,$7,$8) on conflict (integration_id,external_event_id) do nothing returning id",
-        [integrationId, sourceId, eventTime, severity, title, item.userPrincipalName ? redact(item.userPrincipalName, 300) : null, redact(summary, 1000), JSON.stringify(safeData)]);
-      if (row.length) {
-        insertedCount++;
-        await this.audit({ actor: "integration:microsoft_entra", role: "agent", action: "security:event_received", payload: { integrationId, provider: "microsoft", eventId: sourceId, severity, category: "login", title } });
-      }
-    }
-    return insertedCount;
+    return (await this.db.query("select e.id,e.external_event_id,e.observed_at,e.severity,e.category,e.title,e.asset,e.summary,e.received_at,e.incident_id,i.name integration_name,i.provider from public.security_events e join public.security_integrations i on i.id=e.integration_id order by e.received_at desc limit $1", [limit]))
+      .map(r => ({ id: r.id, externalEventId: r.external_event_id, observedAt: iso(r.observed_at), severity: r.severity, category: r.category, title: r.title, asset: r.asset, summary: r.summary, receivedAt: iso(r.received_at), incidentId: r.incident_id, integrationName: r.integration_name, provider: r.provider }));
   }
 
   /** Cambia de estado solo por transiciones válidas; atómico (compara el estado previo). */

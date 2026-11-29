@@ -229,6 +229,17 @@ export const AlertsConfigIn = z.object({
 export const SecurityIntegrationCreateIn = z.object({
   name: z.string().trim().min(2).max(100),
   provider: z.enum(["generic", "google_workspace", "microsoft", "wazuh", "cloudflare", "other"]),
+  organization: z.string().trim().min(2).max(200).optional(),
+  contactName: z.string().trim().min(2).max(200).optional(),
+  contactEmail: z.string().trim().email().max(200).optional(),
+});
+// Se asignan o corrigen después de crear la fuente (p. ej. cuando todavía no se conocía el contacto del
+// cliente). Sin esta atribución, el motor de correlación no sabe a nombre de quién abrir el incidente y
+// deja el evento solo en la bandeja de eventos, sin crear nada automáticamente.
+export const SecurityIntegrationAttributionIn = z.object({
+  organization: z.string().trim().min(2).max(200).nullable(),
+  contactName: z.string().trim().min(2).max(200).nullable(),
+  contactEmail: z.string().trim().email().max(200).nullable(),
 });
 export const SecurityEventIn = z.object({
   eventId: z.string().trim().min(1).max(200),
