@@ -38,6 +38,8 @@ const CONTAINMENT_TOOLS = [
   ["firewall", "Firewall (iptables / ufw)"],
   ["nginx", "Nginx (deny)"],
   ["cloudflare", "Cloudflare (Firewall Rules / WAF)"],
+  ["dns_blocklist", "DNS / Pi-hole / Cloudflare Gateway"],
+  ["mail_filter", "Filtro de correo (Google Workspace / M365)"],
 ];
 const TOOL_LABEL = Object.fromEntries(CONTAINMENT_TOOLS);
 
@@ -494,8 +496,26 @@ export async function incidentView(ctx, id) {
     evBox.replaceChildren(panel("Nueva evidencia", h("div", { class: "body" }, form))); evBox.scrollIntoView({ block: "start" });
   };
 
-  const allIps = [...new Set(d.evidence.flatMap((e) => e.iocs?.ips ?? []))], allDomains = [...new Set(d.evidence.flatMap((e) => e.iocs?.domains ?? []))];
+  const allIps = [...new Set(d.evidence.flatMap((e) => e.iocs?.ips ?? []))], allDomains = [...new Set(d.evidence.flatMap((e) => e.iocs?.domains ?? []))], allUrls = [...new Set(d.evidence.flatMap((e) => e.iocs?.urls ?? []))];
   const containBox = h("div", {});
+  const intelBox = h("div", {});
+  const runIntel = async (btn) => {
+    btn.disabled = true;
+    intelBox.replaceChildren(h("p", { class: "muted" }, "Consultando URLhaus, RDAP y Spamhaus ZEN…"));
+    try {
+      const r = await api("POST", "/api/prevention/enrich", { ips: allIps.slice(0, 6), domains: allDomains.slice(0, 6), urls: allUrls.slice(0, 6) });
+      const VTONE = { malicious: "bad", suspicious: "warn", clean: "ok", unknown: "mute" };
+      const VLABEL = { malicious: "Malicioso", suspicious: "Sospechoso", clean: "Sin alerta", unknown: "Sin datos" };
+      intelBox.replaceChildren(h("div", { class: "stack" },
+        h("h3", {}, "Enriquecimiento Threat Intel (URLhaus / RDAP / Spamhaus)"),
+        ...r.items.map((it) => h("div", { class: "finding" },
+          h("div", { class: "row" }, seal(VLABEL[it.verdict] ?? it.verdict, VTONE[it.verdict] ?? "mute"), h("span", { class: "mono grow" }, it.indicator), it.sources.length ? h("span", { class: "muted" }, it.sources.join(" · ")) : null),
+          h("ul", {}, it.details.map((x) => h("li", {}, x)))
+        ))
+      ));
+    } catch (e) { intelBox.replaceChildren(h("p", { class: "err" }, e.message)); }
+    finally { btn.disabled = false; }
+  };
   const buildContain = async () => {
     try {
       const targets = (d.containmentTargets ?? []).length ? d.containmentTargets : "all";
@@ -624,8 +644,13 @@ export async function incidentView(ctx, id) {
     panel("Plan de contención", h("div", { class: "body stack" }, h("p", { class: "muted" }, `IOCs acumulados: ${allIps.length} IP(s), ${allDomains.length} dominio(s).`),
       h("p", { class: "muted" }, (d.containmentTargets ?? []).length
         ? `Se generará solo para: ${d.containmentTargets.map((t) => TOOL_LABEL[t] ?? t).join(", ")}.`
-        : "Sin herramientas marcadas: se generará para todas (firewall, nginx, Cloudflare)."),
-      h("button", { class: "btn primary", disabled: !allIps.length && !allDomains.length, onclick: buildContain }, "Generar reglas de bloqueo"), containBox)),
+        : "Sin herramientas marcadas: se generará para todas (firewall, nginx, Cloudflare, DNS y filtro de correo)."),
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", disabled: !allIps.length && !allDomains.length, onclick: buildContain }, "Generar reglas de bloqueo"),
+        h("button", { class: "btn", disabled: !allIps.length && !allDomains.length && !allUrls.length, onclick: (e) => runIntel(e.currentTarget) }, "Enriquecer IOCs en vivo (URLhaus / RDAP)")
+      ),
+      intelBox,
+      containBox)),
     panel("Informe", h("div", { class: "body stack" }, h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => buildReport("markdown") }, "Ver informe (Markdown)"), h("button", { class: "btn", onclick: () => buildReport("json") }, "Ver informe (JSON)"), h("a", { class: "btn", href: `/api/incidents/${id}/report?format=pdf`, target: "_blank" }, "Descargar PDF")), reportBox)));
   return { crumb: `Incidentes › ${d.organization}`, title: d.organization, node: h("div", { class: "stack" },
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, d.organization), h("p", { class: "row" }, seal(STATUS[d.status] ?? d.status, STATUS_TONE[d.status]), d.source === "correlation" ? seal("Abierto por correlación automática", "mute") : null, h("span", { class: "muted" }, `Abierto ${fmtDate(d.createdAt)} por ${d.createdBy}`)))),

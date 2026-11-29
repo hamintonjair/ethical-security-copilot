@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   AssessmentCreateIn, ScopeValidateIn, ScanInitiateIn, ScanStopIn, FindingInput, ReportGenerateIn, RolePermissions, Role,
   IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentReportIn, IncidentTypesIn, IncidentTargetsIn,
-  SupplyChainAnalyzeIn, PreventionCheckIn,
+  SupplyChainAnalyzeIn, PreventionCheckIn, TyposquatCheckIn, IocEnrichIn,
 } from "./schemas.js";
 import { Store } from "./store.js";
 import { PolicyEngine } from "./policy.js";
@@ -16,6 +16,7 @@ import { buildReport } from "./report.js";
 import { runScanInitiate, runScanStop } from "./scan.js";
 import { containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "./incident.js";
 import { analyzeEvidence, evaluateThreat } from "./prevention.js";
+import { checkTyposquatting, enrichIocs } from "./threat_intel.js";
 import { parseManifest, checkVulnerabilities, MAX_MANIFEST_CHARS } from "./supplychain.js";
 
 type RoleT = z.infer<typeof Role>;
@@ -138,6 +139,32 @@ export function createServer(deps: ServerDeps) {
     const d = await allowed("threat_check"); if (d) return d;
     const result = evaluateThreat(category, content);
     await store.audit({ actor, role, action: "prevention:threat_check", payload: { category, score: result.score, riskLevel: result.riskLevel, patterns: result.patterns.length } });
+    return json(result);
+  });
+
+  /* 8a-2. typosquat_check — detector de dominios similares (typosquatting / suplantación de marca) */
+  server.registerTool("typosquat_check", {
+    description: "Genera variantes de typosquatting / lookalike de un dominio y comprueba mediante DNS pasivo (A/MX) cuáles están registradas y activas como posible vector de suplantación.",
+    inputSchema: TyposquatCheckIn.shape,
+  }, async ({ domain, resolveDns }) => {
+    const d = await allowed("typosquat_check"); if (d) return d;
+    try {
+      const result = await checkTyposquatting(domain, { resolveDns });
+      await store.audit({ actor, role, action: "prevention:typosquat_check", payload: { domain: result.sourceDomain, checked: result.checked, active: result.activeCount } });
+      return json(result);
+    } catch (e) {
+      return json({ error: "INVALID_DOMAIN", message: (e as Error).message }, true);
+    }
+  });
+
+  /* 8a-3. ioc_enrich — enriquecimiento pasivo de IOCs (URLhaus, RDAP edad de dominio, Spamhaus ZEN) */
+  server.registerTool("ioc_enrich", {
+    description: "Consulta fuentes públicas de Threat Intelligence (URLhaus, RDAP y Spamhaus ZEN) de forma pasiva para enriquecer IPs, dominios y URLs sospechosos.",
+    inputSchema: IocEnrichIn.shape,
+  }, async ({ ips, domains, urls }) => {
+    const d = await allowed("ioc_enrich"); if (d) return d;
+    const result = await enrichIocs({ ips, domains, urls });
+    await store.audit({ actor, role, action: "prevention:ioc_enrich", payload: { ips: ips.length, domains: domains.length, urls: urls.length } });
     return json(result);
   });
 

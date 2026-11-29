@@ -32,12 +32,14 @@ export const IncidentTypeValues = [
 ] as const;
 export type IncidentTypeT = typeof IncidentTypeValues[number];
 
-export const ContainmentToolValues = ["firewall", "nginx", "cloudflare"] as const;
+export const ContainmentToolValues = ["firewall", "nginx", "cloudflare", "dns_blocklist", "mail_filter"] as const;
 export type ContainmentToolT = typeof ContainmentToolValues[number];
 export const CONTAINMENT_TOOL_LABELS: Record<ContainmentToolT, string> = {
   firewall: "Firewall (iptables / ufw)",
   nginx: "Nginx (deny)",
   cloudflare: "Cloudflare (Firewall Rules / WAF)",
+  dns_blocklist: "DNS / Pi-hole / Cloudflare Gateway",
+  mail_filter: "Filtro de correo (Google Workspace / M365)",
 };
 
 export const INCIDENT_TYPE_LABELS: Record<IncidentTypeT, string> = {
@@ -274,7 +276,7 @@ export function analyzeEmailHeaders(text: string): { facts: string[]; patterns: 
 const asCidr = (ip: string) => (ip.includes(":") ? `${ip}/128` : `${ip}/32`);
 
 /** Reglas listas para pegar. Nunca se ejecutan aquí: el equipo de la empresa las aplica en SU propio equipo. */
-export function containmentRules(ips: string[], domains: string[], targets: "firewall" | "nginx" | "cloudflare" | "all" | ContainmentToolT[]): Record<string, string> {
+export function containmentRules(ips: string[], domains: string[], targets: "firewall" | "nginx" | "cloudflare" | "dns_blocklist" | "mail_filter" | "all" | ContainmentToolT[]): Record<string, string> {
   const out: Record<string, string> = {};
   const list = Array.isArray(targets) ? targets : [targets];
   const want = (t: string) => list.includes("all") || list.includes(t as ContainmentToolT);
@@ -289,6 +291,18 @@ export function containmentRules(ips: string[], domains: string[], targets: "fir
     description: "Bloqueo de emergencia (Firewall Rules / WAF custom rules)",
     expression: `(ip.src in {${ips.join(" ")}})`, action: "block",
   }, null, 2) + "\n";
+  if (want("dns_blocklist") && domains.length) out["dns-blocklist.txt"] = [
+    "# Lista de bloqueo DNS (Pi-hole / AdGuard Home / Cloudflare Zero Trust Gateway)",
+    "# Añadir en DNS Firewall / Blocklist para impedir que cualquier equipo de la red abra estos dominios.",
+    ...domains.map(d => `0.0.0.0 ${d}`),
+  ].join("\n") + "\n";
+  if (want("mail_filter") && (domains.length || ips.length)) out["mail-filter-blocklist.txt"] = [
+    "# Reglas de bloqueo para filtro de correo (Google Workspace / Microsoft 365 Exchange Online)",
+    "# Google Workspace: Admin Console > Apps > Gmail > Spam, phishing and malware > Blocked senders.",
+    "# Microsoft 365: Defender Portal > Policies & rules > Threat policies > Tenant Allow/Block Lists.",
+    ...(domains.length ? ["", "# Dominios a bloquear:", ...domains] : []),
+    ...(ips.length ? ["", "# IPs emisoras sospechosas:", ...ips] : []),
+  ].join("\n") + "\n";
   if (domains.length) out["dominios-sospechosos.txt"] = domains.join("\n") + "\n# Añadir a listas de bloqueo de DNS/proxy y a la lista negra de correo si corresponde.\n";
   return out;
 }

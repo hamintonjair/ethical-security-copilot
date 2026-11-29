@@ -474,5 +474,35 @@ export class Store {
   async listFindings(assessmentId: string): Promise<{ id: string; data: any }[]> {
     return (await this.db.query("select id,data_json from public.findings where assessment_id=$1 order by created_at, id", [assessmentId])).map(r => ({ id: r.id, data: JSON.parse(r.data_json) }));
   }
+
+  /* ---------- Auditorías de Postura Preventiva ---------- */
+  async createPreventionAudit(input: { organization: string; ownerName: string; notes?: string; controls?: Record<string, unknown> }, actor: string, role: Role) {
+    const id = randomUUID();
+    await this.db.query(
+      "insert into public.prevention_audits (id,organization,owner_name,notes,controls_json,created_by) values ($1,$2,$3,$4,$5::jsonb,$6)",
+      [id, input.organization, input.ownerName, input.notes ?? "", JSON.stringify(input.controls ?? {}), actor],
+    );
+    await this.audit({ actor, role, action: "prevention_audit:created", payload: { auditId: id, organization: input.organization } });
+    return this.getPreventionAudit(id);
+  }
+  async listPreventionAudits() {
+    return (await this.db.query("select id,organization,owner_name,notes,controls_json,created_by,created_at,updated_at from public.prevention_audits order by updated_at desc"))
+      .map(r => ({ id: r.id as string, organization: r.organization as string, ownerName: r.owner_name as string, notes: r.notes as string, controls: (r.controls_json ?? {}) as Record<string, any>, createdBy: r.created_by as string, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) }));
+  }
+  async getPreventionAudit(id: string) {
+    const r = (await this.db.query("select id,organization,owner_name,notes,controls_json,created_by,created_at,updated_at from public.prevention_audits where id=$1", [id]))[0];
+    if (!r) return null;
+    return { id: r.id as string, organization: r.organization as string, ownerName: r.owner_name as string, notes: r.notes as string, controls: (r.controls_json ?? {}) as Record<string, any>, createdBy: r.created_by as string, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) };
+  }
+  async updatePreventionAudit(id: string, input: { notes?: string; controls: Record<string, unknown> }, actor: string, role: Role) {
+    const cur = await this.getPreventionAudit(id);
+    if (!cur) return null;
+    await this.db.query(
+      "update public.prevention_audits set notes=$2, controls_json=$3::jsonb, updated_at=now() where id=$1",
+      [id, input.notes ?? cur.notes, JSON.stringify(input.controls)],
+    );
+    await this.audit({ actor, role, action: "prevention_audit:updated", payload: { auditId: id, controlsCount: Object.keys(input.controls).length } });
+    return this.getPreventionAudit(id);
+  }
 }
 

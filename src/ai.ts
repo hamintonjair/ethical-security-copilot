@@ -244,18 +244,18 @@ const INCIDENT_TOOLS: ToolDef[] = [
   },
   {
     name: "incident_targets_set",
-    description: "Marca o reemplaza qué herramientas de bloqueo (firewall/iptables-ufw, nginx, Cloudflare) tiene disponibles el equipo. Solo está disponible con delegación puntual, y aun así nunca supongas disponibilidad: el humano debe haber indicado qué herramientas posee.",
+    description: "Marca o reemplaza qué herramientas de bloqueo (firewall, nginx, Cloudflare, DNS/Pi-hole, filtro de correo) tiene disponibles el equipo. Solo está disponible con delegación puntual, y aun así nunca supongas disponibilidad: el humano debe haber indicado qué herramientas posee.",
     input_schema: { type: "object", properties: {
-      targets: { type: "array", items: { type: "string", enum: ["firewall", "nginx", "cloudflare"] } },
+      targets: { type: "array", items: { type: "string", enum: ["firewall", "nginx", "cloudflare", "dns_blocklist", "mail_filter"] } },
     }, required: ["targets"] },
   },
   {
     name: "incident_contain_plan",
-    description: "Genera reglas de bloqueo (firewall, nginx, Cloudflare) a partir de IPs/dominios para que el equipo humano las aplique en SU PROPIA infraestructura. No ejecuta nada.",
+    description: "Genera reglas de bloqueo (firewall, nginx, Cloudflare, DNS/Pi-hole, filtro de correo) a partir de IPs/dominios para que el equipo humano las aplique en SU PROPIA infraestructura. No ejecuta nada.",
     input_schema: { type: "object", properties: {
       ips: { type: "array", items: { type: "string" } },
       domains: { type: "array", items: { type: "string" } },
-      targets: { type: "string", enum: ["firewall", "nginx", "cloudflare", "all"] },
+      targets: { type: "string", enum: ["firewall", "nginx", "cloudflare", "dns_blocklist", "mail_filter", "all"] },
     } },
   },
   {
@@ -323,7 +323,7 @@ export async function runIncidentAssistant(opts: {
     if (name === "incident_contain_plan") {
       const ips = Array.isArray(input.ips) ? input.ips.map(String) : [];
       const domains = Array.isArray(input.domains) ? input.domains.map(String) : [];
-      const targets = (["firewall", "nginx", "cloudflare", "all"].includes(String(input.targets)) ? input.targets : "all") as "firewall" | "nginx" | "cloudflare" | "all";
+      const targets = (["firewall", "nginx", "cloudflare", "dns_blocklist", "mail_filter", "all"].includes(String(input.targets)) ? input.targets : "all") as "firewall" | "nginx" | "cloudflare" | "dns_blocklist" | "mail_filter" | "all";
       const rules = containmentRules(ips, domains, targets);
       await store.audit({ actor, role: "agent", action: "incident:contain_plan", assessmentId: incidentId, payload: { ips: ips.length, domains: domains.length, targets, via: "ai-module" } });
       return { rules, note: "Estas reglas no se han aplicado en ningún lado." };

@@ -13,9 +13,11 @@ import { PolicyEngine } from "../policy.js";
 import { Gateway } from "../gateway.js";
 import { runScanInitiate, runScanStop } from "../scan.js";
 import { OAuth, OAuthError } from "../oauth.js";
-import { IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, PreventionCheckIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
+import { IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, PreventionCheckIn, TyposquatCheckIn, IocEnrichIn, PostureAuditCreateIn, PostureAuditUpdateIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
 import { containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "../incident.js";
 import { analyzeEvidence, evaluateThreat, PREVENTION_GUIDES } from "../prevention.js";
+import { POSTURE_CATEGORIES, POSTURE_CONTROLS, computePostureScore, buildPostureReport } from "../posture.js";
+import { checkTyposquatting, enrichIocs } from "../threat_intel.js";
 import { parseManifest, checkVulnerabilities } from "../supplychain.js";
 import { runIncidentAssistant, runAssessmentAssistant, runIncidentDraftAssistant, runAssessmentDraftAssistant, aiActor, testApiKey, listModels, type Provider } from "../ai.js";
 import { sendAlertIfDue } from "../alerts.js";
@@ -396,6 +398,58 @@ export function createApi(ctx: ApiCtx) {
       payload: { category: input.category, score: result.score, riskLevel: result.riskLevel, patterns: result.patterns.length },
     });
     return result;
+  });
+  route("POST", "/api/prevention/typosquat", ALL, async ({ s, body }) => {
+    const input = TyposquatCheckIn.parse(body);
+    try {
+      const result = await checkTyposquatting(input.domain, { resolveDns: input.resolveDns });
+      await store.audit({ ...who(s), action: "prevention:typosquat_check", payload: { domain: result.sourceDomain, checked: result.checked, active: result.activeCount } });
+      return result;
+    } catch (e) {
+      throw new HttpError(400, "INVALID_DOMAIN", (e as Error).message);
+    }
+  });
+  route("POST", "/api/prevention/enrich", ALL, async ({ s, body }) => {
+    const input = IocEnrichIn.parse(body);
+    const result = await enrichIocs(input);
+    await store.audit({ ...who(s), action: "prevention:ioc_enrich", payload: { ips: input.ips.length, domains: input.domains.length, urls: input.urls.length } });
+    return result;
+  });
+
+  /* ---------- Auditorías de Postura Preventiva (Hardening medible + PDF) ---------- */
+  route("GET", "/api/prevention/posture/catalog", ALL, async () => ({ categories: POSTURE_CATEGORIES, controls: POSTURE_CONTROLS }));
+  route("GET", "/api/prevention/audits", ALL, async () => {
+    const rows = await store.listPreventionAudits();
+    return rows.map((a) => ({ ...a, summary: computePostureScore(a.controls) }));
+  });
+  route("POST", "/api/prevention/audits", CAN.incidentWork, async ({ s, body }) => {
+    const input = PostureAuditCreateIn.parse(body);
+    const created = await store.createPreventionAudit(input, s.user.username, s.user.role as any);
+    if (!created) throw new HttpError(500, "CREATE_FAILED", "No se pudo crear la auditoría.");
+    return { ...created, summary: computePostureScore(created.controls) };
+  });
+  route("GET", "/api/prevention/audits/:id", ALL, async ({ params }) => {
+    const a = await store.getPreventionAudit(params[0]);
+    if (!a) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
+    return { ...a, summary: computePostureScore(a.controls) };
+  });
+  route("POST", "/api/prevention/audits/:id", CAN.incidentWork, async ({ s, params, body }) => {
+    const input = PostureAuditUpdateIn.parse(body);
+    const updated = await store.updatePreventionAudit(params[0], input, s.user.username, s.user.role as any);
+    if (!updated) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
+    return { ...updated, summary: computePostureScore(updated.controls) };
+  });
+  route("GET", "/api/prevention/audits/:id/report", ALL, async ({ params, query, res }) => {
+    const a = await store.getPreventionAudit(params[0]);
+    if (!a) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
+    const text = buildPostureReport(a);
+    if (query.get("format") === "pdf") {
+      const pdf = await markdownToPdf(`Postura Preventiva: ${a.organization}`, text, { subtitle: `Generado ${new Date().toLocaleString("es-CO")}` });
+      res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="postura-${params[0].slice(0, 8)}.pdf"`, "Cache-Control": "no-store" });
+      res.end(pdf);
+      return null;
+    }
+    return { text, format: "markdown" };
   });
   route("POST", "/api/incidents/:id/contain", CAN.incidentWork, async ({ s, params, body }) => {
     const input = IncidentContainIn.parse({ incidentId: params[0], ...body });

@@ -164,7 +164,7 @@ export const IncidentType = z.enum([
 ]);
 // Herramientas de bloqueo que la organización ya tiene disponibles (firewall/iptables-ufw, nginx, Cloudflare).
 // Marcarlas al abrir el caso solo sirve para preseleccionar el plan de contención; no excluye generar para "all".
-export const ContainmentTool = z.enum(["firewall", "nginx", "cloudflare"]);
+export const ContainmentTool = z.enum(["firewall", "nginx", "cloudflare", "dns_blocklist", "mail_filter"]);
 export const IncidentCreateIn = z.object({
   organization: z.string().min(1).max(200),
   contactName: z.string().min(1).max(200),
@@ -172,10 +172,10 @@ export const IncidentCreateIn = z.object({
   summary: z.string().min(5).max(2000),
   affectedAssets: z.array(z.string().max(200)).max(50).default([]),
   types: z.array(IncidentType).max(16).default([]), // marcados por el humano al abrir el caso; editables después
-  containmentTargets: z.array(ContainmentTool).max(3).default([]), // herramientas de bloqueo que usará el equipo; [] = todas
+  containmentTargets: z.array(ContainmentTool).max(5).default([]), // herramientas de bloqueo que usará el equipo; [] = todas
 });
 export const IncidentTypesIn = z.object({ types: z.array(IncidentType).max(16) });
-export const IncidentTargetsIn = z.object({ targets: z.array(ContainmentTool).max(3) });
+export const IncidentTargetsIn = z.object({ targets: z.array(ContainmentTool).max(5) });
 export const IncidentEvidenceIn = z.object({
   incidentId: z.string().uuid(),
   kind: z.enum(["log", "email_headers", "suspicious_url", "sms_chat", "call_report", "bank_alert", "other"]),
@@ -187,11 +187,34 @@ export const PreventionCheckIn = z.object({
   category: PreventionCategory,
   content: z.string().trim().min(3, "Pega al menos un enlace, correo, mensaje o descripción para analizar.").max(50_000),
 });
+export const TyposquatCheckIn = z.object({
+  domain: z.string().trim().min(3).max(253),
+  resolveDns: z.boolean().default(true),
+});
+export const IocEnrichIn = z.object({
+  ips: z.array(z.string().trim().min(3).max(64)).max(6).default([]),
+  domains: z.array(z.string().trim().min(3).max(253)).max(6).default([]),
+  urls: z.array(z.string().trim().min(5).max(1000)).max(6).default([]),
+});
+export const PostureControlAnswerIn = z.object({
+  status: z.enum(["implemented", "partial", "missing", "na"]),
+  note: z.string().max(400).optional(),
+});
+export const PostureAuditCreateIn = z.object({
+  organization: z.string().trim().min(2).max(200),
+  ownerName: z.string().trim().min(2).max(200),
+  notes: z.string().max(2000).default(""),
+  controls: z.record(z.string().max(60), PostureControlAnswerIn).default({}),
+});
+export const PostureAuditUpdateIn = z.object({
+  notes: z.string().max(2000).optional(),
+  controls: z.record(z.string().max(60), PostureControlAnswerIn),
+});
 export const IncidentContainIn = z.object({
   incidentId: z.string().uuid(),
   ips: z.array(z.string()).max(500).default([]),
   domains: z.array(z.string()).max(200).default([]),
-  targets: z.union([z.enum(["firewall", "nginx", "cloudflare", "all"]), z.array(ContainmentTool).min(1).max(3)]).default("all"),
+  targets: z.union([z.enum(["firewall", "nginx", "cloudflare", "dns_blocklist", "mail_filter", "all"]), z.array(ContainmentTool).min(1).max(5)]).default("all"),
 });
 export const IncidentReportIn = z.object({
   incidentId: z.string().uuid(),
@@ -290,10 +313,10 @@ export const AuditEntry = z.object({
 
 /* ---------- Permisos por rol ---------- */
 export const RolePermissions: Record<z.infer<typeof Role>, string[]> = {
-  authorizer: ["assessment_create", "scope_validate", "scan_stop", "incident_open", "incident_types_set", "incident_targets_set", "incident_evidence_analyze", "incident_contain_plan", "incident_report", "supply_chain_analyze", "threat_check"],
-  operator:   ["scope_validate", "scan_initiate", "scan_stop", "approve_plan", "incident_open", "incident_types_set", "incident_targets_set", "incident_evidence_analyze", "incident_contain_plan", "incident_report", "supply_chain_analyze", "threat_check"],
-  analyst:    ["scope_validate", "finding_create", "report_generate", "incident_types_set", "incident_targets_set", "incident_evidence_analyze", "incident_contain_plan", "incident_report", "supply_chain_analyze", "threat_check"],
-  agent:      ["scope_validate", "scan_initiate", "scan_stop", "finding_create", "report_generate", "incident_types_set", "incident_targets_set", "incident_evidence_analyze", "incident_contain_plan", "incident_report", "supply_chain_analyze", "threat_check"], // nunca abre el caso ni cierra el incidente: eso lo decide un humano
-  auditor:    ["audit_read", "report_generate", "incident_report", "threat_check"],
+  authorizer: ["assessment_create", "scope_validate", "scan_stop", "incident_open", "incident_types_set", "incident_targets_set", "incident_evidence_analyze", "incident_contain_plan", "incident_report", "supply_chain_analyze", "threat_check", "typosquat_check", "ioc_enrich"],
+  operator:   ["scope_validate", "scan_initiate", "scan_stop", "approve_plan", "incident_open", "incident_types_set", "incident_targets_set", "incident_evidence_analyze", "incident_contain_plan", "incident_report", "supply_chain_analyze", "threat_check", "typosquat_check", "ioc_enrich"],
+  analyst:    ["scope_validate", "finding_create", "report_generate", "incident_types_set", "incident_targets_set", "incident_evidence_analyze", "incident_contain_plan", "incident_report", "supply_chain_analyze", "threat_check", "typosquat_check", "ioc_enrich"],
+  agent:      ["scope_validate", "scan_initiate", "scan_stop", "finding_create", "report_generate", "incident_types_set", "incident_targets_set", "incident_evidence_analyze", "incident_contain_plan", "incident_report", "supply_chain_analyze", "threat_check", "typosquat_check", "ioc_enrich"], // nunca abre el caso ni cierra el incidente: eso lo decide un humano
+  auditor:    ["audit_read", "report_generate", "incident_report", "threat_check", "typosquat_check", "ioc_enrich"],
 };
 

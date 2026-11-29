@@ -5,6 +5,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Store } from "../src/store.js";
 import { createServer } from "../src/server.js";
 import { evaluateThreat, PREVENTION_GUIDES } from "../src/prevention.js";
+import { computePostureScore, buildPostureReport, POSTURE_CONTROLS } from "../src/posture.js";
+import { generateLookalikeDomains, checkTyposquatting, enrichIocs } from "../src/threat_intel.js";
+import { containmentRules } from "../src/incident.js";
 
 const KEY = Buffer.from("prevent-key-prevent-key-12345678");
 
@@ -109,4 +112,77 @@ test("MCP threat_check y nuevas evidencias en incidentes funcionan end-to-end so
   assert.equal(ev.isError, false, JSON.stringify(ev));
   assert.ok(ev.data.suggestedTypes.some((s: any) => s.type === "banking_financial_fraud"));
   assert.ok(PREVENTION_GUIDES.length >= 6);
+});
+
+test("Fase 3 — Auditoría de Postura Preventiva: puntaje ponderado, persistencia en DB y reporte Markdown", async () => {
+  const store = await Store.open("memory", KEY);
+  const created = await store.createPreventionAudit({
+    organization: "Jojama SAS",
+    ownerName: "Hamilton",
+    notes: "Evaluación inicial",
+    controls: {
+      email_dmarc: { status: "implemented" },
+      email_mfa: { status: "partial" },
+      wa_2fa: { status: "implemented" },
+      sim_pin: { status: "na" },
+    },
+  }, "hamilton", "authorizer");
+  assert.ok(created && created.id);
+
+  const summary = computePostureScore(created.controls);
+  assert.ok(summary.overallScore > 0 && summary.overallScore < 100);
+  assert.equal(summary.byCategory.length, 6);
+  assert.ok(POSTURE_CONTROLS.length >= 25);
+
+  const report = buildPostureReport(created);
+  assert.match(report, /Auditoría de Postura Preventiva — Jojama SAS/);
+  assert.match(report, /Brechas prioritarias/);
+
+  const updated = await store.updatePreventionAudit(created.id, {
+    controls: { ...created.controls, bank_limits: { status: "implemented" } },
+  }, "hamilton", "authorizer");
+  assert.ok(updated);
+  assert.ok(computePostureScore(updated.controls).overallScore > summary.overallScore);
+});
+
+test("Fase 3 y 4 — Typosquatting DNS, Threat Intel (URLhaus/RDAP/DNSBL) y contención DNS/Correo", async () => {
+  const cands = generateLookalikeDomains("jojama.com");
+  assert.ok(cands.some((c) => c.domain === "jojama.xyz"));
+  assert.ok(cands.some((c) => c.domain === "jojama-seguridad.com"));
+
+  const typoRes = await checkTyposquatting("jojama.com", {
+    resolveDns: true,
+    resolver: {
+      resolve4: async (h) => (h === "jojama-seguridad.com" ? ["203.0.113.55"] : []),
+      resolveMx: async (h) => (h === "jojama-seguridad.com" ? [{ exchange: "mail.jojama-seguridad.com", priority: 10 }] : []),
+    },
+  });
+  assert.equal(typoRes.activeCount, 1);
+  assert.equal(typoRes.findings[0].domain, "jojama-seguridad.com");
+  assert.equal(typoRes.findings[0].risk, "high");
+
+  const recentDate = new Date(Date.now() - 5 * 86_400_000).toISOString();
+  const intel = await enrichIocs(
+    { ips: ["203.0.113.9"], domains: ["phish-nuevo.xyz"], urls: ["https://phish-nuevo.xyz/login"] },
+    {
+      fetchImpl: (async (url: string) => {
+        if (url.includes("urlhaus-api.abuse.ch/v1/url/")) {
+          return new Response(JSON.stringify({ query_status: "ok", threat: "malware_download", url_status: "online" }), { status: 200 });
+        }
+        if (url.includes("rdap.org/domain/")) {
+          return new Response(JSON.stringify({ events: [{ eventAction: "registration", eventDate: recentDate }] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ query_status: "no_results" }), { status: 200 });
+      }) as typeof fetch,
+      resolve4: async () => ["127.0.0.2"],
+    },
+  );
+  assert.equal(intel.items.find((i) => i.kind === "url")?.verdict, "malicious");
+  assert.equal(intel.items.find((i) => i.kind === "domain")?.verdict, "suspicious");
+  assert.equal(intel.items.find((i) => i.kind === "ip")?.verdict, "malicious");
+
+  const rules = containmentRules(["203.0.113.9"], ["phish-nuevo.xyz"], ["dns_blocklist", "mail_filter"]);
+  assert.match(rules["dns-blocklist.txt"], /0\.0\.0\.0 phish-nuevo\.xyz/);
+  assert.match(rules["mail-filter-blocklist.txt"], /Google Workspace/);
+  assert.match(rules["mail-filter-blocklist.txt"], /phish-nuevo\.xyz/);
 });
