@@ -534,8 +534,18 @@ export class Store {
     await this.audit({ actor, role, action: "finding:triage", assessmentId: r.assessment_id, payload: { findingId, triage } });
     return true;
   }
-  async listAudit(limit: number, offset: number, q?: string) {
+  async listAudit(limit: number, offset: number, q?: string, scopeIds?: string[]) {
     const term = q?.trim() ? `%${q.trim()}%` : null;
+    if (scopeIds !== undefined) {
+      if (!scopeIds.length) return { total: 0, rows: [] };
+      const rows = term
+        ? await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log where assessment_id = any($4::uuid[]) and (actor ilike $3 or action ilike $3 or payload_redacted ilike $3) order by seq desc limit $1 offset $2", [limit, offset, term, scopeIds])
+        : await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log where assessment_id = any($3::uuid[]) order by seq desc limit $1 offset $2", [limit, offset, scopeIds]);
+      const total = term
+        ? Number((await this.db.query("select count(*) n from public.audit_log where assessment_id = any($2::uuid[]) and (actor ilike $1 or action ilike $1 or payload_redacted ilike $1)", [term, scopeIds]))[0].n)
+        : Number((await this.db.query("select count(*) n from public.audit_log where assessment_id = any($1::uuid[])", [scopeIds]))[0].n);
+      return { total, rows: rows.map(r => ({ seq: Number(r.seq), ts: iso(r.ts), actor: r.actor as string, role: r.role as string, action: r.action as string, assessmentId: (r.assessment_id ?? null) as string | null, decisionId: (r.decision_id ?? null) as string | null, payload: r.payload_redacted as string, prevHash: r.prev_hash as string, hash: r.hash as string })) };
+    }
     const rows = term
       ? await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log where actor ilike $3 or action ilike $3 or payload_redacted ilike $3 order by seq desc limit $1 offset $2", [limit, offset, term])
       : await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log order by seq desc limit $1 offset $2", [limit, offset]);

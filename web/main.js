@@ -14,7 +14,7 @@ import { aiConfigView } from "./views/ai_config.js";
 const root = document.getElementById("root");
 const ctx = { me: null, kill: null };
 const PERM = { kill: ["authorizer", "operator"], release: ["authorizer"], audit: ["authorizer", "operator", "auditor"], users: ["authorizer"], createAssessment: ["authorizer"], advance: ["authorizer"], decidePlan: ["authorizer", "operator"], findings: ["authorizer", "operator", "analyst"], finalize: ["authorizer", "operator", "analyst"], openIncident: ["authorizer", "operator"], incidentWork: ["authorizer", "operator", "analyst"], aiConfig: ["authorizer"] };
-ctx.can = (a) => !!ctx.me && PERM[a].includes(ctx.me.user.role);
+ctx.can = (a) => !!ctx.me && PERM[a].includes(ctx.me.user.role) && (!["aiConfig", "kill", "release"].includes(a) || !ctx.me.user.organization);
 ctx.go = (hash) => { if (location.hash === hash) renderRoute(); else location.hash = hash; };
 ctx.refreshKill = async () => { const r = await api("GET", "/api/me"); ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; ctx.cloudflareEnabled = r.cloudflareEnabled; paintKill(); };
 
@@ -62,6 +62,7 @@ function shell() {
     h("aside", { class: "rail" },
       h("div", { class: "brand" }, "Ethical Security Copilot", h("small", {}, "Autorizar, aprobar, auditar")), navEl,
       h("div", { class: "rail-foot" }, h("strong", {}, u.displayName || u.username), h("span", {}, ROLE[u.role]),
+        h("span", { class: "muted" }, u.organization ? `Cliente: ${u.organization}` : "Acceso global"),
         h("button", { class: "btn ghost", onclick: logout }, "Cerrar sesión"))),
     h("div", { class: "main" }, h("header", { class: "topbar" }, crumb, killSlot), killBar, content)));
   paintKill();

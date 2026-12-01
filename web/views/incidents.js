@@ -412,8 +412,8 @@ export async function incidentsView(ctx) {
       title: "Abrir incidente", submit: "Abrir caso",
       intro: "Para cuando a la organización o titular lo están atacando ahora mismo. No se toca ninguna red: solo se analiza evidencia y se coordina la contención.",
       fields: [
-        { name: "organization", label: "Organización o titular", required: true },
-        { name: "contactName", label: "Quién reporta", required: true },
+        { name: "organization", label: "Organización o titular", required: true, value: ctx.me?.user?.organization || "" },
+        { name: "contactName", label: "Quién reporta", required: true, value: ctx.me?.user?.displayName || ctx.me?.user?.username || "" },
         { name: "contactEmail", label: "Correo de contacto", type: "email", required: true },
         { name: "severity", label: "Severidad", type: "select", value: "high", options: [["critical", "Crítico (ataque activo / pérdida inmediata)"], ["high", "Alto"], ["medium", "Medio"], ["low", "Bajo"]] },
         { name: "summary", label: "Qué está pasando", type: "textarea", required: true, hint: "Breve: qué se observó y cuándo empezó." },

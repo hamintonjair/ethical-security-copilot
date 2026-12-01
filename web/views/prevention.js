@@ -116,7 +116,7 @@ export async function preventionView(ctx) {
         submit: "Crear incidente con esta evidencia",
         intro: "Se abrirá un caso formal y se guardará automáticamente el análisis como primera evidencia (redactando secretos).",
         fields: [
-          { name: "organization", label: "Organización o titular afectado", required: true },
+          { name: "organization", label: "Organización o titular afectado", required: true, value: ctx.me?.user?.organization || "" },
           { name: "contactName", label: "Quién reporta", required: true, value: ctx.me?.user?.displayName || ctx.me?.user?.username || "" },
           { name: "contactEmail", label: "Correo de contacto", type: "email", required: true },
           { name: "summary", label: "Resumen del incidente", type: "textarea", required: true, value: `[${activeCat.label}] ${lastResult.summary}` },
@@ -270,7 +270,7 @@ export async function preventionView(ctx) {
         submit: "Crear auditoría",
         intro: "Evalúa el nivel real de blindaje de una organización o persona en las 6 categorías críticas y exporta el informe en PDF.",
         fields: [
-          { name: "organization", label: "Organización / Cliente", required: true },
+          { name: "organization", label: "Organización / Cliente", required: true, value: ctx.me?.user?.organization || "" },
           { name: "ownerName", label: "Responsable / Titular", required: true, value: ctx.me?.user?.displayName || "" },
           { name: "notes", label: "Notas iniciales (opcional)", type: "textarea" },
         ],

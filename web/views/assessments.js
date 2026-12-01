@@ -221,7 +221,7 @@ export async function assessmentForm(ctx, { initial, submitText, onSave }) {
       field("Nombre", text("name", i.name ?? "", { required: true }), "Cómo la reconocerá tu equipo."),
       field("Documento de autorización (opcional)", text("doc", i.authorizationDocRef ?? ""), "Referencia al contrato o carta firmada. No pegues el documento.")),
     h("fieldset", {}, h("legend", {}, "Quién autoriza"), h("div", { class: "cols" },
-      field("Organización", text("org", A.organization ?? "", { required: true })), field("Nombre del responsable", text("aname", A.name ?? "", { required: true })),
+      field("Organización", text("org", ctx.me?.user?.organization || A.organization || "", { required: true, readOnly: !!ctx.me?.user?.organization })), field("Nombre del responsable", text("aname", A.name ?? "", { required: true })),
       field("Correo", text("email", A.email ?? "", { type: "email", required: true })), field("Teléfono (opcional)", text("phone", A.phone ?? "")),
       field("Contacto de emergencia", text("emergency", A.emergencyContact ?? "", { required: true }), "A quién avisar si algo sale mal."))),
     h("fieldset", {}, h("legend", {}, "Modos permitidos"), h("div", { class: "field" }, modeBox)),

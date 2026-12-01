@@ -121,7 +121,21 @@ export function createApi(ctx: ApiCtx) {
       if (q && a) await store.addAiMessage(subjectType, subjectId, q, a, aiActor(username));
     }
   };
-  const mustFind = async (id: string) => { const r = await store.getAssessment(id); if (!r) throw new HttpError(404, "NOT_FOUND", "La evaluación no existe."); return r; };
+  const normOrg = (o?: string | null) => (o ?? "").trim().toLowerCase();
+  const isGlobal = (s: Session) => !normOrg(s.user.organization);
+  const canAccessOrg = (s: Session, org?: string | null) => isGlobal(s) || (!!normOrg(org) && normOrg(s.user.organization) === normOrg(org));
+  const mustGlobal = (s: Session) => { if (!isGlobal(s)) throw new HttpError(403, "ROLE_NOT_ALLOWED", "Solo un autorizador global puede realizar esta acción."); };
+  const orgScopeIds = async (s: Session): Promise<string[] | undefined> => {
+    if (isGlobal(s)) return undefined;
+    const aIds = (await store.listAssessments()).filter(a => canAccessOrg(s, a.organization)).map(a => a.id);
+    const iIds = (await store.listIncidents()).filter(i => canAccessOrg(s, i.organization)).map(i => i.id);
+    return [...aIds, ...iIds];
+  };
+  const mustFind = async (id: string, s?: Session) => {
+    const r = await store.getAssessment(id);
+    if (!r || (s && !canAccessOrg(s, r.a.authorizer.organization))) throw new HttpError(404, "NOT_FOUND", "La evaluación no existe.");
+    return r;
+  };
 
   /* ---------- Cuenta ---------- */
   route("GET", "/api/me", ALL, async ({ s }) => ({ user: s.user, csrf: s.csrf, killSwitch: await store.killSwitchInfo(), aiEnabled: (await store.getAiConfig()).enabled, cloudflareEnabled: (await store.getCloudflareConfig()).enabled }));
@@ -133,13 +147,17 @@ export function createApi(ctx: ApiCtx) {
   });
 
   /* ---------- Panel ---------- */
-  route("GET", "/api/dashboard", CAN.read, async () => {
-    const list = await store.listAssessments();
+  route("GET", "/api/dashboard", CAN.read, async ({ s }) => {
+    const all = await store.listAssessments();
+    const list = isGlobal(s) ? all : all.filter(a => canAccessOrg(s, a.organization));
+    const allowedIds = new Set(list.map(a => a.id));
     const counts: Record<string, number> = {};
     for (const a of list) counts[a.state] = (counts[a.state] ?? 0) + 1;
-    const pending = await store.listPlans({ status: "pending_approval" });
+    const allPending = await store.listPlans({ status: "pending_approval" });
+    const pending = isGlobal(s) ? allPending : allPending.filter(p => allowedIds.has(p.assessmentId));
     const names = new Map(list.map(a => [a.id, a.name]));
-    const audit = await store.listAudit(8, 0);
+    const scopeIds = await orgScopeIds(s);
+    const audit = await store.listAudit(8, 0, undefined, scopeIds);
     return {
       killSwitch: await store.killSwitchInfo(), assessments: list.length, counts,
       pendingPlans: pending.map(p => ({ ...p, assessmentName: names.get(p.assessmentId) ?? "" })),
@@ -150,7 +168,10 @@ export function createApi(ctx: ApiCtx) {
   route("GET", "/api/modules", CAN.read, async () => [...builtinModules().values()].map(m => ({ id: m.manifest.id, category: m.manifest.category, modes: m.manifest.modes, changesState: m.manifest.changesState, ...(MODULE_LABELS[m.manifest.id] ?? { title: m.manifest.id, description: "" }) })));
 
   /* ---------- Evaluaciones ---------- */
-  route("GET", "/api/assessments", CAN.read, async () => store.listAssessments());
+  route("GET", "/api/assessments", CAN.read, async ({ s }) => {
+    const list = await store.listAssessments();
+    return isGlobal(s) ? list : list.filter(a => canAccessOrg(s, a.organization));
+  });
 
   const parseAssessment = (body: unknown) => {
     const input = AssessmentInput.parse(body);
@@ -162,7 +183,9 @@ export function createApi(ctx: ApiCtx) {
   };
 
   route("POST", "/api/assessments", CAN.createAssessment, async ({ s, body }) => {
-    const a = await store.createAssessment(parseAssessment(body), s.user.username);
+    const input = parseAssessment(body);
+    if (!isGlobal(s)) input.authorizer.organization = s.user.organization!;
+    const a = await store.createAssessment(input, s.user.username);
     await store.audit({ ...who(s), action: "assessment_create", assessmentId: a.id, payload: { name: a.name, version: a.version, scope: a.scope.length, via: "web" } });
     await saveDraftHistory("assessment", a.id, (body as any).draftHistory, s.user.username);
     return { id: a.id, version: a.version, state: a.state };
@@ -174,8 +197,8 @@ export function createApi(ctx: ApiCtx) {
     return r;
   });
 
-  route("GET", "/api/assessments/:id", CAN.read, async ({ params }) => {
-    const { a, signatureValid } = await mustFind(params[0]);
+  route("GET", "/api/assessments/:id", CAN.read, async ({ s, params }) => {
+    const { a, signatureValid } = await mustFind(params[0], s);
     const { contentHash: _h, signature: _s, ...content } = a;
     return {
       ...content, contentHash: a.contentHash, signatureValid,
@@ -187,8 +210,10 @@ export function createApi(ctx: ApiCtx) {
 
   /** Nueva versión del alcance: vuelve a 'draft' y caduca las aprobaciones anteriores. */
   route("POST", "/api/assessments/:id/versions", CAN.createAssessment, async ({ s, params, body }) => {
-    await mustFind(params[0]);
-    const a = await store.createAssessment(parseAssessment(body), s.user.username, { id: params[0] });
+    const { a: existing } = await mustFind(params[0], s);
+    const input = parseAssessment(body);
+    if (!isGlobal(s)) input.authorizer.organization = existing.authorizer.organization;
+    const a = await store.createAssessment(input, s.user.username, { id: params[0] });
     await store.audit({ ...who(s), action: "assessment_version", assessmentId: a.id, payload: { version: a.version, via: "web" } });
     return { id: a.id, version: a.version, state: a.state };
   });
@@ -197,21 +222,26 @@ export function createApi(ctx: ApiCtx) {
   route("POST", "/api/assessments/:id/advance", CAN.advance, async ({ s, params, body }) => {
     const to = String(body.to) as State;
     if (!MANUAL.has(to)) throw new HttpError(400, "VALIDATION", "Ese estado no se puede fijar a mano.");
-    const { signatureValid } = await mustFind(params[0]);
+    const { signatureValid } = await mustFind(params[0], s);
     if (!signatureValid && to !== "halted" && to !== "closed") throw new HttpError(409, "SIGNATURE_INVALID", "La firma de la autorización no es válida: no se puede avanzar.");
     if (!(await store.transition(params[0], to, s.user.username, s.user.role))) throw new HttpError(409, "STATE_TRANSITION_INVALID", "Esa transición no está permitida desde el estado actual.");
     return { ok: true };
   });
 
   /* ---------- Planes ---------- */
-  route("GET", "/api/plans", CAN.read, async ({ query }) => store.listPlans({ status: query.get("status") ?? undefined }));
+  route("GET", "/api/plans", CAN.read, async ({ s, query }) => {
+    const plans = await store.listPlans({ status: query.get("status") ?? undefined });
+    if (isGlobal(s)) return plans;
+    const allowedIds = new Set((await store.listAssessments()).filter(a => canAccessOrg(s, a.organization)).map(a => a.id));
+    return plans.filter(p => allowedIds.has(p.assessmentId));
+  });
 
   route("POST", "/api/plans/:id/approve", CAN.decidePlan, async ({ s, params }) => {
     const plan = (await store.listPlans()).find(p => p.id === params[0]);
     if (!plan) throw new HttpError(404, "NOT_FOUND", "El plan no existe.");
+    const cur = await mustFind(plan.assessmentId, s);
     if (plan.status !== "pending_approval") throw new HttpError(409, "PLAN_STATE", "El plan ya no está pendiente.");
-    const cur = await store.getAssessment(plan.assessmentId);
-    if (!cur || !cur.signatureValid) throw new HttpError(409, "SIGNATURE_INVALID", "La autorización no es válida.");
+    if (!cur.signatureValid) throw new HttpError(409, "SIGNATURE_INVALID", "La autorización no es válida.");
     if (cur.a.version !== plan.assessmentVersion) throw new HttpError(409, "PLAN_STALE", "El alcance cambió después de proponer este plan. Recházalo y que se proponga de nuevo.");
     if (!["approved", "executing"].includes(cur.a.state)) throw new HttpError(409, "STATE_TRANSITION_INVALID", "La evaluación no está aprobada para ejecutar.");
     if ((await store.killSwitchInfo()).active) throw new HttpError(409, "KILL_SWITCH_ACTIVE", "El kill switch está activo.");
@@ -220,6 +250,9 @@ export function createApi(ctx: ApiCtx) {
   });
 
   route("POST", "/api/plans/:id/reject", CAN.decidePlan, async ({ s, params }) => {
+    const plan = (await store.listPlans()).find(p => p.id === params[0]);
+    if (!plan) throw new HttpError(404, "NOT_FOUND", "El plan no existe.");
+    await mustFind(plan.assessmentId, s);
     if (!(await store.rejectPlan(params[0], s.user.username, s.user.role))) throw new HttpError(409, "PLAN_STATE", "El plan ya no está pendiente.");
     return { ok: true };
   });
@@ -230,7 +263,7 @@ export function createApi(ctx: ApiCtx) {
      pendiente que un humano (authorizer/operator) debe aprobar antes de que algo corra de verdad. */
   const ScanInitiateWithPlan = ScanInitiateIn.extend({ planId: z.string().uuid().optional(), approvalToken: z.string().optional() });
   route("POST", "/api/assessments/:id/scan", CAN.scanExec, async ({ s, params, body }) => {
-    await mustFind(params[0]);
+    await mustFind(params[0], s);
     const input = ScanInitiateWithPlan.parse({ ...body, assessmentId: params[0] });
     const r = await runScanInitiate({ store, policy, gateway, modules, running: runs }, s.user.role, s.user.username, input);
     if ("error" in r) throw new HttpError(r.error === "MODULE_NOT_FOUND" ? 400 : 404, r.error, r.error === "MODULE_NOT_FOUND" ? "El módulo no existe." : "La evaluación no existe o la firma ya no es válida.");
@@ -238,11 +271,14 @@ export function createApi(ctx: ApiCtx) {
   });
   route("POST", "/api/scan/stop", CAN.scanStop, async ({ s, body }) => {
     const input = ScanStopIn.parse(body);
+    if (input.assessmentId) await mustFind(input.assessmentId, s);
+    else mustGlobal(s);
     return runScanStop({ store, running: runs }, s.user.role, s.user.username, input.assessmentId, input.reason);
   });
 
   /* ---------- Hallazgos e informes ---------- */
   route("POST", "/api/assessments/:id/findings", CAN.findings, async ({ s, params, body }) => {
+    await mustFind(params[0], s);
     const input = FindingInput.parse({ ...body, assessmentId: params[0] });
     const r = await createFinding(store, input, s.user.username, s.user.role);
     if (!r.ok) throw new HttpError(409, r.error, r.message ?? r.error);
@@ -251,7 +287,7 @@ export function createApi(ctx: ApiCtx) {
 
   /* ---------- Cadena de suministro (SBOM + OSV.dev) ---------- */
   route("POST", "/api/assessments/:id/supply-chain", CAN.findings, async ({ s, params, body }) => {
-    const rec = await mustFind(params[0]);
+    const rec = await mustFind(params[0], s);
     if (!rec.signatureValid) throw new HttpError(409, "SIGNATURE_INVALID", "La firma de la autorización no es válida.");
     const input = SupplyChainAnalyzeIn.parse({ ...body, assessmentId: params[0] });
     let sbom;
@@ -274,6 +310,7 @@ export function createApi(ctx: ApiCtx) {
 
   const ReportIn = z.object({ format: z.enum(["markdown", "json"]).default("markdown"), includeStates: z.array(z.enum(["confirmed", "unverified", "false_positive", "accepted_risk"])).default(["confirmed"]), finalize: z.boolean().default(false) });
   route("POST", "/api/assessments/:id/report", ALL, async ({ s, params, body }) => {
+    await mustFind(params[0], s);
     const o = ReportIn.parse(body);
     if (o.finalize && !CAN.finalizeReport.includes(s.user.role as WebRole)) throw new HttpError(403, "FORBIDDEN", "Tu rol no puede cerrar el informe.");
     const r = await buildReport(store, { assessmentId: params[0], format: o.format, includeStates: o.includeStates, advance: o.finalize, actor: s.user.username, role: s.user.role as WebRole });
@@ -281,6 +318,7 @@ export function createApi(ctx: ApiCtx) {
     return { text: r.text, findings: r.findings, format: o.format };
   });
   route("GET", "/api/assessments/:id/report", ALL, async ({ s, params, query, res }) => {
+    await mustFind(params[0], s);
     const states = (query.get("includeStates") ?? "confirmed").split(",").map((x) => x.trim()).filter(Boolean);
     const o = ReportIn.parse({ format: "markdown", includeStates: states, finalize: false });
     const r = await buildReport(store, { assessmentId: params[0], format: "markdown", includeStates: o.includeStates, advance: false, actor: s.user.username, role: s.user.role as WebRole });
@@ -296,43 +334,63 @@ export function createApi(ctx: ApiCtx) {
     const reason = String(body.reason ?? "").trim();
     if (reason.length < 3 || reason.length > 300) throw new HttpError(400, "VALIDATION", "Indica el motivo (entre 3 y 300 caracteres).");
     const assessmentId = typeof body.assessmentId === "string" && body.assessmentId ? body.assessmentId : undefined;
+    if (assessmentId) await mustFind(assessmentId, s);
+    else mustGlobal(s);
     let aborted = 0;
     for (const r of runs.values()) if (!assessmentId || r.assessmentId === assessmentId) { r.ctrl.abort(); aborted++; }
     await store.activateKillSwitch(reason, s.user.username, s.user.role, assessmentId);
     return { active: true, abortedRuns: aborted };
   });
-  route("POST", "/api/killswitch/release", CAN.killOff, async ({ s }) => { await store.releaseKillSwitch(s.user.username, s.user.role); return { active: false }; });
+  route("POST", "/api/killswitch/release", CAN.killOff, async ({ s }) => {
+    mustGlobal(s);
+    await store.releaseKillSwitch(s.user.username, s.user.role);
+    return { active: false };
+  });
 
   /* ---------- Auditoría ---------- */
-  route("GET", "/api/audit", CAN.audit, async ({ query }) => {
+  route("GET", "/api/audit", CAN.audit, async ({ s, query }) => {
     const limit = Math.min(200, Math.max(1, Number(query.get("limit") ?? 50) || 50));
     const offset = Math.max(0, Number(query.get("offset") ?? 0) || 0);
     const q = query.get("q")?.trim() || undefined;
-    return store.listAudit(limit, offset, q);
+    const scopeIds = await orgScopeIds(s);
+    return store.listAudit(limit, offset, q, scopeIds);
   });
   route("POST", "/api/audit/verify", CAN.audit, async ({ s }) => {
+    mustGlobal(s);
     const r = await store.verifyAuditChain();
     await store.audit({ ...who(s), action: "audit:verify", payload: { ok: r.ok } });
     return { ...r, checked: (await store.listAudit(1, 0)).total };
   });
 
   /* ---------- Usuarios ---------- */
-  route("GET", "/api/users", CAN.users, async () => auth.listUsers());
+  route("GET", "/api/users", CAN.users, async ({ s }) => auth.listUsers(isGlobal(s) ? undefined : s.user.organization!));
   route("POST", "/api/users", CAN.users, async ({ s, body }) => {
-    const r = await auth.createUser({ username: String(body.username ?? ""), displayName: String(body.displayName ?? ""), role: body.role, password: String(body.password ?? "") }, { actor: s.user.username, role: "authorizer" });
+    const org = isGlobal(s) ? (typeof body.organization === "string" ? body.organization : null) : s.user.organization!;
+    const r = await auth.createUser({ username: String(body.username ?? ""), displayName: String(body.displayName ?? ""), role: body.role, password: String(body.password ?? ""), organization: org }, { actor: s.user.username, role: "authorizer" });
     if (!r.ok) throw new HttpError(400, "USER", r.error);
     return r.user;
   });
   route("POST", "/api/users/:id/update", CAN.users, async ({ s, params, body }) => {
-    const patch: { disabled?: boolean; role?: WebRole; unlock?: boolean } = {};
+    if (!isGlobal(s)) {
+      const target = await auth.getUser(params[0]);
+      if (!target || target.organization !== s.user.organization) throw new HttpError(404, "NOT_FOUND", "Usuario no encontrado.");
+    }
+    const patch: { disabled?: boolean; role?: WebRole; unlock?: boolean; organization?: string | null } = {};
     if (typeof body.disabled === "boolean") patch.disabled = body.disabled;
     if (typeof body.role === "string") patch.role = body.role as WebRole;
     if (body.unlock === true) patch.unlock = true;
+    if (isGlobal(s) && "organization" in (body as Record<string, unknown>)) {
+      patch.organization = typeof body.organization === "string" ? body.organization : null;
+    }
     const r = await auth.updateUser(params[0], patch, { actor: s.user.username, role: "authorizer" });
     if (!r.ok) throw new HttpError(400, "USER", r.error);
     return { ok: true };
   });
   route("POST", "/api/users/:id/reset", CAN.users, async ({ s, params, body }) => {
+    if (!isGlobal(s)) {
+      const target = await auth.getUser(params[0]);
+      if (!target || target.organization !== s.user.organization) throw new HttpError(404, "NOT_FOUND", "Usuario no encontrado.");
+    }
     const r = await auth.resetPassword(params[0], String(body.password ?? ""), { actor: s.user.username, role: "authorizer" });
     if (!r.ok) throw new HttpError(400, "USER", r.error);
     return { ok: true };
@@ -340,9 +398,13 @@ export function createApi(ctx: ApiCtx) {
 
   /* ---------- Incidentes (Respuesta a Incidentes / Defensa Activa) ----------
      Solo analiza evidencia que la organización aporta; nunca abre una conexión de red. */
-  route("GET", "/api/incidents", CAN.read, async () => store.listIncidents());
+  route("GET", "/api/incidents", CAN.read, async ({ s }) => {
+    const list = await store.listIncidents();
+    return isGlobal(s) ? list : list.filter(i => canAccessOrg(s, i.organization));
+  });
   route("POST", "/api/incidents", CAN.openIncident, async ({ s, body }) => {
     const input = IncidentCreateIn.parse(body);
+    if (!isGlobal(s)) input.organization = s.user.organization!;
     const inc = await store.createIncident(input, s.user.username);
     await saveDraftHistory("incident", inc.id, (body as any).draftHistory, s.user.username);
     return { id: inc.id };
@@ -353,19 +415,25 @@ export function createApi(ctx: ApiCtx) {
     if ("error" in r) throw new HttpError(400, r.error, r.message);
     return r;
   });
-  const mustFindIncident = async (id: string) => { const r = await store.getIncident(id); if (!r) throw new HttpError(404, "NOT_FOUND", "El incidente no existe."); return r; };
-  route("GET", "/api/incidents/:id", CAN.read, async ({ params }) => {
-    const r = await mustFindIncident(params[0]);
+  const mustFindIncident = async (id: string, s?: Session) => {
+    const r = await store.getIncident(id);
+    if (!r || (s && !canAccessOrg(s, r.incident.organization))) throw new HttpError(404, "NOT_FOUND", "El incidente no existe.");
+    return r;
+  };
+  route("GET", "/api/incidents/:id", CAN.read, async ({ s, params }) => {
+    const r = await mustFindIncident(params[0], s);
     const guidance = Object.fromEntries((r.incident.types ?? []).map((t: string) => [t, TYPE_GUIDANCE[t as keyof typeof TYPE_GUIDANCE]]));
     return { ...r.incident, evidence: r.evidence, actions: r.actions, guidance, aiMessages: await store.listAiMessages("incident", r.incident.id) };
   });
   route("POST", "/api/incidents/:id/details", CAN.incidentWork, async ({ s, params, body }) => {
+    await mustFindIncident(params[0], s);
     const patch = IncidentUpdateIn.parse(body);
     const ok = await store.updateIncidentDetails(params[0], patch, s.user.username, s.user.role as any);
     if (!ok) throw new HttpError(400, "INVALID", "No se pudo actualizar (¿el incidente no existe o ya está cerrado?).");
     return { ok: true };
   });
   route("POST", "/api/incidents/:id/actions", CAN.incidentWork, async ({ s, params, body }) => {
+    await mustFindIncident(params[0], s);
     const input = IncidentActionCreateIn.parse(body);
     const created = await store.addIncidentAction(params[0], input, s.user.username, s.user.role as any);
     if (created === null) throw new HttpError(404, "NOT_FOUND", "El incidente no existe.");
@@ -373,17 +441,19 @@ export function createApi(ctx: ApiCtx) {
     return created;
   });
   route("POST", "/api/incidents/:id/actions/:actionId", CAN.incidentWork, async ({ s, params, body }) => {
+    await mustFindIncident(params[0], s);
     const patch = IncidentActionUpdateIn.parse(body);
     const updated = await store.updateIncidentAction(params[0], params[1], patch, s.user.username, s.user.role as any);
     if (!updated) throw new HttpError(404, "NOT_FOUND", "Acción no encontrada o incidente cerrado.");
     return updated;
   });
-  route("GET", "/api/incidents/:id/template", ALL, async ({ params, query }) => {
-    const r = await mustFindIncident(params[0]);
+  route("GET", "/api/incidents/:id/template", ALL, async ({ s, params, query }) => {
+    const r = await mustFindIncident(params[0], s);
     const kind = IncidentTemplateKind.parse(query.get("kind") ?? "abuse_takedown");
     return buildActionableTemplate(r.incident, r.evidence, r.actions, kind);
   });
   route("POST", "/api/incidents/:id/status", CAN.openIncident, async ({ s, params, body }) => {
+    await mustFindIncident(params[0], s);
     const status = String(body.status ?? "");
     if (!["open", "contained", "closed"].includes(status)) throw new HttpError(400, "VALIDATION", "Estado no válido.");
     const ok = await store.setIncidentStatus(params[0], status as any, s.user.username, s.user.role as any);
@@ -391,18 +461,21 @@ export function createApi(ctx: ApiCtx) {
     return { ok: true };
   });
   route("POST", "/api/incidents/:id/types", CAN.incidentWork, async ({ s, params, body }) => {
+    await mustFindIncident(params[0], s);
     const { types } = IncidentTypesIn.parse(body);
     const ok = await store.setIncidentTypes(params[0], types, s.user.username, s.user.role as any);
     if (!ok) throw new HttpError(400, "INVALID", "No se pudo guardar (¿el incidente no existe o ya está cerrado?).");
     return { types, guidance: Object.fromEntries(types.map((t) => [t, TYPE_GUIDANCE[t as keyof typeof TYPE_GUIDANCE]])) };
   });
   route("POST", "/api/incidents/:id/targets", CAN.incidentWork, async ({ s, params, body }) => {
+    await mustFindIncident(params[0], s);
     const { targets } = IncidentTargetsIn.parse(body);
     const ok = await store.setIncidentContainmentTargets(params[0], targets, s.user.username, s.user.role as any);
     if (!ok) throw new HttpError(400, "INVALID", "No se pudo guardar (¿el incidente no existe o ya está cerrado?).");
     return { containmentTargets: targets };
   });
   route("POST", "/api/incidents/:id/evidence", CAN.incidentWork, async ({ s, params, body }) => {
+    await mustFindIncident(params[0], s);
     const input = IncidentEvidenceIn.parse({ incidentId: params[0], ...body });
     if (input.content.length > MAX_EVIDENCE_CHARS) throw new HttpError(400, "VALIDATION", `Máximo ${MAX_EVIDENCE_CHARS} caracteres.`);
     const r = analyzeEvidence(input.kind, input.content);
@@ -447,30 +520,34 @@ export function createApi(ctx: ApiCtx) {
 
   /* ---------- Auditorías de Postura Preventiva (Hardening medible + PDF) ---------- */
   route("GET", "/api/prevention/posture/catalog", ALL, async () => ({ categories: POSTURE_CATEGORIES, controls: POSTURE_CONTROLS }));
-  route("GET", "/api/prevention/audits", ALL, async () => {
-    const rows = await store.listPreventionAudits();
+  route("GET", "/api/prevention/audits", ALL, async ({ s }) => {
+    const all = await store.listPreventionAudits();
+    const rows = isGlobal(s) ? all : all.filter(a => canAccessOrg(s, a.organization));
     return rows.map((a) => ({ ...a, summary: computePostureScore(a.controls) }));
   });
   route("POST", "/api/prevention/audits", CAN.incidentWork, async ({ s, body }) => {
     const input = PostureAuditCreateIn.parse(body);
+    if (!isGlobal(s)) input.organization = s.user.organization!;
     const created = await store.createPreventionAudit(input, s.user.username, s.user.role as any);
     if (!created) throw new HttpError(500, "CREATE_FAILED", "No se pudo crear la auditoría.");
     return { ...created, summary: computePostureScore(created.controls) };
   });
-  route("GET", "/api/prevention/audits/:id", ALL, async ({ params }) => {
+  route("GET", "/api/prevention/audits/:id", ALL, async ({ s, params }) => {
     const a = await store.getPreventionAudit(params[0]);
-    if (!a) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
+    if (!a || !canAccessOrg(s, a.organization)) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
     return { ...a, summary: computePostureScore(a.controls) };
   });
   route("POST", "/api/prevention/audits/:id", CAN.incidentWork, async ({ s, params, body }) => {
+    const existing = await store.getPreventionAudit(params[0]);
+    if (!existing || !canAccessOrg(s, existing.organization)) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
     const input = PostureAuditUpdateIn.parse(body);
     const updated = await store.updatePreventionAudit(params[0], input, s.user.username, s.user.role as any);
     if (!updated) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
     return { ...updated, summary: computePostureScore(updated.controls) };
   });
-  route("GET", "/api/prevention/audits/:id/report", ALL, async ({ params, query, res }) => {
+  route("GET", "/api/prevention/audits/:id/report", ALL, async ({ s, params, query, res }) => {
     const a = await store.getPreventionAudit(params[0]);
-    if (!a) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
+    if (!a || !canAccessOrg(s, a.organization)) throw new HttpError(404, "NOT_FOUND", "Auditoría preventiva no encontrada.");
     const text = buildPostureReport(a);
     if (query.get("format") === "pdf") {
       const pdf = await markdownToPdf(`Postura Preventiva: ${a.organization}`, text, { subtitle: `Generado ${new Date().toLocaleString("es-CO")}` });
@@ -482,13 +559,13 @@ export function createApi(ctx: ApiCtx) {
   });
   route("POST", "/api/incidents/:id/contain", CAN.incidentWork, async ({ s, params, body }) => {
     const input = IncidentContainIn.parse({ incidentId: params[0], ...body });
-    await mustFindIncident(params[0]);
+    await mustFindIncident(params[0], s);
     const rules = containmentRules(input.ips, input.domains, input.targets, { emails: input.emails, phones: input.phones });
     await store.audit({ ...who(s), action: "incident:contain_plan", assessmentId: params[0], payload: { ips: input.ips.length, domains: input.domains.length, emails: input.emails.length, phones: input.phones.length, targets: input.targets } });
     return { rules };
   });
-  route("GET", "/api/incidents/:id/report", ALL, async ({ params, query, res }) => {
-    const r = await mustFindIncident(params[0]);
+  route("GET", "/api/incidents/:id/report", ALL, async ({ s, params, query, res }) => {
+    const r = await mustFindIncident(params[0], s);
     const aiHistory = await store.listAiMessages("incident", params[0]);
     const q = query.get("format");
     if (q === "pdf") {
@@ -505,13 +582,15 @@ export function createApi(ctx: ApiCtx) {
   /* ---------- Módulo de IA (API propia, dentro de la plataforma) ----------
      Actúa con los mismos permisos que ya tiene el rol 'agent' en RolePermissions: nunca abre ni cierra
      un incidente. La llave de API es de la propia organización; se guarda cifrada, nunca se devuelve. */
-  route("GET", "/api/ai/config", CAN.aiConfig, async () => store.getAiConfig());
+  route("GET", "/api/ai/config", CAN.aiConfig, async ({ s }) => { mustGlobal(s); return store.getAiConfig(); });
   route("POST", "/api/ai/config", CAN.aiConfig, async ({ s, body }) => {
+    mustGlobal(s);
     const input = AiConfigIn.parse(body);
     await store.setAiConfig(input, s.user.username);
     return store.getAiConfig();
   });
-  route("POST", "/api/ai/config/models", CAN.aiConfig, async ({ body }) => {
+  route("POST", "/api/ai/config/models", CAN.aiConfig, async ({ s, body }) => {
+    mustGlobal(s);
     const parsed = AiModelsIn.parse(body);
     let { provider, apiKey, baseUrl } = parsed;
     if (!apiKey) {
@@ -522,7 +601,8 @@ export function createApi(ctx: ApiCtx) {
     try { return { models: await listModels(provider ?? "anthropic", apiKey, baseUrl) }; }
     catch (e) { throw new HttpError(400, "AI_UPSTREAM_ERROR", (e as Error).message || "No se pudo consultar los modelos disponibles."); }
   });
-  route("POST", "/api/ai/config/test", CAN.aiConfig, async ({ body }) => {
+  route("POST", "/api/ai/config/test", CAN.aiConfig, async ({ s, body }) => {
+    mustGlobal(s);
     const parsedTest = AiConfigTestIn.parse(body);
     let { apiKey, provider, baseUrl, model } = parsedTest;
     if (!apiKey) {
@@ -537,13 +617,15 @@ export function createApi(ctx: ApiCtx) {
   /* ---------- Alertas salientes (webhook) ----------
      Estrictamente informativo: solo un authorizer la configura; la plataforma nunca actúa sola a
      partir de una alerta, solo avisa. El secreto de firma (si se define) se guarda cifrado. */
-  route("GET", "/api/alerts/config", CAN.alertsConfig, async () => store.getAlertsConfig());
+  route("GET", "/api/alerts/config", CAN.alertsConfig, async ({ s }) => { mustGlobal(s); return store.getAlertsConfig(); });
   route("POST", "/api/alerts/config", CAN.alertsConfig, async ({ s, body }) => {
+    mustGlobal(s);
     const input = AlertsConfigIn.parse(body);
     await store.setAlertsConfig(input, s.user.username);
     return store.getAlertsConfig();
   });
-  route("POST", "/api/alerts/test", CAN.alertsConfig, async () => {
+  route("POST", "/api/alerts/test", CAN.alertsConfig, async ({ s }) => {
+    mustGlobal(s);
     const cfg = await store.getAlertsConfig();
     if (!cfg.enabled || !cfg.webhookUrl) throw new HttpError(400, "ALERTS_NOT_CONFIGURED", "Activa las alertas y guarda una URL de webhook antes de probar.");
     await sendAlertIfDue(store, { kind: "test", title: "Alerta de prueba desde Ethical Security Copilot" });
@@ -551,13 +633,15 @@ export function createApi(ctx: ApiCtx) {
   });
 
   /* ---------- Cloudflare WAF (bloqueo directo con confirmación humana explícita) ---------- */
-  route("GET", "/api/cloudflare/config", CAN.aiConfig, async () => store.getCloudflareConfig());
+  route("GET", "/api/cloudflare/config", CAN.aiConfig, async ({ s }) => { mustGlobal(s); return store.getCloudflareConfig(); });
   route("POST", "/api/cloudflare/config", CAN.aiConfig, async ({ s, body }) => {
+    mustGlobal(s);
     const input = CloudflareConfigIn.parse(body);
     await store.setCloudflareConfig(input, s.user.username);
     return store.getCloudflareConfig();
   });
-  route("POST", "/api/cloudflare/test", CAN.aiConfig, async ({ body }) => {
+  route("POST", "/api/cloudflare/test", CAN.aiConfig, async ({ s, body }) => {
+    mustGlobal(s);
     const input = CloudflareTestIn.parse(body);
     let apiToken = input.apiToken;
     if (!apiToken) {
@@ -567,7 +651,8 @@ export function createApi(ctx: ApiCtx) {
     }
     return testCloudflareZone({ apiToken, zoneId: input.zoneId });
   });
-  route("GET", "/api/cloudflare/rules", CAN.aiConfig, async () => {
+  route("GET", "/api/cloudflare/rules", CAN.aiConfig, async ({ s }) => {
+    mustGlobal(s);
     const cf = await store.getCloudflareSecret();
     if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF primero.");
     const r = await listCloudflareBlockRules({ apiToken: cf.apiToken, zoneId: cf.zoneId });
@@ -575,6 +660,7 @@ export function createApi(ctx: ApiCtx) {
     return { zoneName: cf.zoneName || cf.zoneId, rules: r.rules };
   });
   route("POST", "/api/cloudflare/rules/:ruleId/delete", CAN.aiConfig, async ({ s, params, body }) => {
+    mustGlobal(s);
     const cf = await store.getCloudflareSecret();
     if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF primero.");
     const r = await deleteCloudflareRule({ apiToken: cf.apiToken, zoneId: cf.zoneId, ruleId: params[0] });
@@ -583,8 +669,9 @@ export function createApi(ctx: ApiCtx) {
     return { ok: true };
   });
   route("POST", "/api/incidents/:id/cloudflare-block", CAN.openIncident, async ({ s, params, body }) => {
+    mustGlobal(s);
     const input = CloudflareBlockIn.parse(body);
-    const rec = await mustFindIncident(params[0]);
+    const rec = await mustFindIncident(params[0], s);
     if (rec.incident.status === "closed") throw new HttpError(400, "INCIDENT_CLOSED", "No se pueden aplicar bloqueos sobre un incidente cerrado.");
     const cf = await store.getCloudflareSecret();
     if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF en Configuración antes de aplicar bloqueos.");
@@ -610,8 +697,9 @@ export function createApi(ctx: ApiCtx) {
   });
 
   /* ---------- Integraciones entrantes y correlación ---------- */
-  route("GET", "/api/integrations", CAN.integrationsConfig, async () => ({ integrations: await store.listSecurityIntegrations(), events: await store.listSecurityEvents(100) }));
+  route("GET", "/api/integrations", CAN.integrationsConfig, async ({ s }) => { mustGlobal(s); return { integrations: await store.listSecurityIntegrations(), events: await store.listSecurityEvents(100) }; });
   route("POST", "/api/integrations", CAN.integrationsConfig, async ({ s, body, req }) => {
+    mustGlobal(s);
     const input = SecurityIntegrationCreateIn.parse(body);
     const created = await store.createSecurityIntegration(input, s.user.username);
     const host = String(req.headers.host ?? "");
@@ -619,31 +707,37 @@ export function createApi(ctx: ApiCtx) {
     return { ...created, endpoint: `${protocol}://${host}/hooks/security/${created.id}` };
   });
   route("POST", "/api/integrations/:id/rotate", CAN.integrationsConfig, async ({ s, params }) => {
+    mustGlobal(s);
     const secret = await store.rotateSecurityIntegrationSecret(params[0], s.user.username);
     if (!secret) throw new HttpError(404, "NOT_FOUND", "La integración no existe o está desactivada.");
     return { secret };
   });
   route("POST", "/api/integrations/:id/enabled", CAN.integrationsConfig, async ({ s, params, body }) => {
+    mustGlobal(s);
     if (typeof body.enabled !== "boolean") throw new HttpError(400, "VALIDATION", "Indica si la integración debe quedar activa.");
     if (!await store.setSecurityIntegrationEnabled(params[0], body.enabled, s.user.username)) throw new HttpError(404, "NOT_FOUND", "La integración no existe.");
     return { ok: true };
   });
   route("POST", "/api/integrations/:id/attribution", CAN.integrationsConfig, async ({ s, params, body }) => {
+    mustGlobal(s);
     const input = SecurityIntegrationAttributionIn.parse(body);
     if (!await store.setSecurityIntegrationAttribution(params[0], input, s.user.username)) throw new HttpError(404, "NOT_FOUND", "La integración no existe.");
     return { ok: true };
   });
   route("POST", "/api/integrations/:id/test", CAN.integrationsConfig, async ({ s, params }) => {
+    mustGlobal(s);
     const res = await store.sendTestSecurityEvent(params[0], s.user.username);
     if (!res || res.status !== "accepted") throw new HttpError(400, "TEST_FAILED", "La fuente no existe o está desactivada.");
     return { ok: true, eventId: res.eventId };
   });
   route("POST", "/api/integrations/:id/delete", CAN.integrationsConfig, async ({ s, params }) => {
+    mustGlobal(s);
     if (!await store.deleteSecurityIntegration(params[0], s.user.username)) throw new HttpError(404, "NOT_FOUND", "La integración no existe.");
     return { ok: true };
   });
 
   route("POST", "/api/incidents/:id/ai-assist", CAN.incidentWork, async ({ s, params, body }) => {
+    await mustFindIncident(params[0], s);
     const { question, authorizeActions } = AiAssistIn.parse(body);
     if (authorizeActions && !HUMAN_OPS.includes(s.user.role)) throw new HttpError(403, "ROLE_NOT_ALLOWED", "Solo un autorizador u operador puede delegar acciones de consola a la IA.");
     if (authorizeActions) await store.audit({ actor: s.user.username, role: s.user.role as any, action: "incident:ai_actions_authorized", assessmentId: params[0], payload: { scope: ["evidence_analyze", "incident_types_set", "incident_targets_set"], oneRequest: true } });
@@ -653,6 +747,7 @@ export function createApi(ctx: ApiCtx) {
     return { ...r, messageId: saved.id, createdAt: saved.createdAt };
   });
   route("POST", "/api/assessments/:id/ai-assist", CAN.findings, async ({ s, params, body }) => {
+    await mustFind(params[0], s);
     const { question } = AiAssistIn.parse(body);
     const r = await runAssessmentAssistant({ store, assessmentId: params[0], question, requestedBy: s.user.username, policy, gateway, modules, running: runs });
     if ("error" in r) throw new HttpError(400, r.error, r.message);

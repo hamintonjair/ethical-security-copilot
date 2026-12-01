@@ -403,3 +403,83 @@ test("chat de creación: ai-create exige permiso y responde AI_NOT_CONFIGURED si
   const detail2 = await ana.call("GET", `/api/incidents/${open2.json.id}`);
   assert.equal(detail2.json.aiMessages.length, 1);
 });
+
+test("aislamiento por cliente (organization): cada empresa ve solo lo suyo, su autorizador crea usuarios solo de su empresa y no accede a config global", async () => {
+  const ana = await as("ana"); // global authorizer (organization: null)
+
+  // Crear un authorizer para EmpresaA y un analyst para EmpresaB
+  const uA = await ana.call("POST", "/api/users", { username: "cli_a_auth", displayName: "Jefe A", role: "authorizer", password: PW, organization: "EmpresaA" });
+  assert.equal(uA.status, 200, JSON.stringify(uA.json));
+  assert.equal(uA.json.organization, "EmpresaA");
+  const uB = await ana.call("POST", "/api/users", { username: "cli_b_user", displayName: "Analista B", role: "analyst", password: PW, organization: "EmpresaB" });
+  assert.equal(uB.status, 200, JSON.stringify(uB.json));
+  assert.equal(uB.json.organization, "EmpresaB");
+
+  // Cambiar contraseña temporal para operar normalmente
+  const cliA = new Client();
+  assert.equal((await cliA.login("cli_a_auth")).status, 200);
+  assert.equal((await cliA.call("POST", "/api/password", { current: PW, next: PW + "-2" })).status, 200);
+  const cliB = new Client();
+  assert.equal((await cliB.login("cli_b_user")).status, 200);
+  assert.equal((await cliB.call("POST", "/api/password", { current: PW, next: PW + "-2" })).status, 200);
+
+  // Global crea evaluación, incidente y auditoría de postura para EmpresaB
+  const assB = await ana.call("POST", "/api/assessments", { ...newAssessment(), name: "Eval B", authorizer: { ...newAssessment().authorizer, organization: "EmpresaB" } });
+  assert.equal(assB.status, 200, JSON.stringify(assB.json));
+  const incB = await ana.call("POST", "/api/incidents", { organization: "EmpresaB", contactName: "Bob", contactEmail: "bob@b.test", summary: "Incidente de prueba EmpresaB." });
+  assert.equal(incB.status, 200, JSON.stringify(incB.json));
+  const postB = await ana.call("POST", "/api/prevention/audits", { organization: "EmpresaB", ownerName: "Bob" });
+  assert.equal(postB.status, 200, JSON.stringify(postB.json));
+
+  // EmpresaA crea sus propios registros (aunque intente poner EmpresaB en el body, se fuerza a EmpresaA)
+  const assA = await cliA.call("POST", "/api/assessments", { ...newAssessment(), name: "Eval A", authorizer: { ...newAssessment().authorizer, organization: "EmpresaB" } });
+  assert.equal(assA.status, 200, JSON.stringify(assA.json));
+  const assADetail = await cliA.call("GET", `/api/assessments/${assA.json.id}`);
+  assert.equal(assADetail.json.authorizer.organization, "EmpresaA");
+
+  const incA = await cliA.call("POST", "/api/incidents", { organization: "EmpresaB", contactName: "Alice", contactEmail: "alice@a.test", summary: "Incidente de prueba EmpresaA." });
+  assert.equal(incA.status, 200, JSON.stringify(incA.json));
+  const incADetail = await cliA.call("GET", `/api/incidents/${incA.json.id}`);
+  assert.equal(incADetail.json.organization, "EmpresaA");
+
+  const postA = await cliA.call("POST", "/api/prevention/audits", { organization: "EmpresaB", ownerName: "Alice" });
+  assert.equal(postA.status, 200, JSON.stringify(postA.json));
+  assert.equal(postA.json.organization, "EmpresaA");
+
+  // Listados de EmpresaA solo muestran EmpresaA; acceso directo a EmpresaB da 404
+  const listAssA = await cliA.call("GET", "/api/assessments");
+  assert.ok(listAssA.json.every((x: any) => x.organization === "EmpresaA"));
+  assert.equal((await cliA.call("GET", `/api/assessments/${assB.json.id}`)).status, 404);
+
+  const listIncA = await cliA.call("GET", "/api/incidents");
+  assert.ok(listIncA.json.every((x: any) => x.organization === "EmpresaA"));
+  assert.equal((await cliA.call("GET", `/api/incidents/${incB.json.id}`)).status, 404);
+
+  const listPostA = await cliA.call("GET", "/api/prevention/audits");
+  assert.ok(listPostA.json.every((x: any) => x.organization === "EmpresaA"));
+  assert.equal((await cliA.call("GET", `/api/prevention/audits/${postB.json.id}`)).status, 404);
+
+  // EmpresaB ve lo de EmpresaB y no ve lo de EmpresaA
+  const listAssB = await cliB.call("GET", "/api/assessments");
+  assert.ok(listAssB.json.some((x: any) => x.id === assB.json.id));
+  assert.ok(listAssB.json.every((x: any) => x.organization === "EmpresaB"));
+  assert.equal((await cliB.call("GET", `/api/assessments/${assA.json.id}`)).status, 404);
+  assert.equal((await cliB.call("GET", `/api/incidents/${incA.json.id}`)).status, 404);
+
+  // Authorizer de EmpresaA crea usuario: se fuerza a EmpresaA y solo lista usuarios de EmpresaA
+  const subA = await cliA.call("POST", "/api/users", { username: "cli_a_analyst", role: "analyst", password: PW, organization: "EmpresaB" });
+  assert.equal(subA.status, 200, JSON.stringify(subA.json));
+  assert.equal(subA.json.organization, "EmpresaA");
+  const usersA = await cliA.call("GET", "/api/users");
+  assert.ok(usersA.json.every((u: any) => u.organization === "EmpresaA"));
+  assert.equal((await cliA.call("POST", `/api/users/${uB.json.id}/update`, { disabled: true })).status, 404);
+  assert.equal((await cliA.call("POST", `/api/users/${uB.json.id}/reset`, { password: PW })).status, 404);
+
+  // EmpresaA no puede acceder a configuración global ni kill switch global
+  assert.equal((await cliA.call("GET", "/api/ai/config")).status, 403);
+  assert.equal((await cliA.call("GET", "/api/alerts/config")).status, 403);
+  assert.equal((await cliA.call("GET", "/api/cloudflare/config")).status, 403);
+  assert.equal((await cliA.call("GET", "/api/integrations")).status, 403);
+  assert.equal((await cliA.call("POST", "/api/audit/verify")).status, 403);
+  assert.equal((await cliA.call("POST", "/api/killswitch", { reason: "intento global" })).status, 403);
+});

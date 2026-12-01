@@ -6,7 +6,7 @@ const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number, o:
 
 export const WEB_ROLES = ["authorizer", "operator", "analyst", "auditor"] as const;
 export type WebRole = (typeof WEB_ROLES)[number];
-export interface WebUser { id: string; username: string; displayName: string; role: WebRole; mustChange: boolean; disabled: boolean }
+export interface WebUser { id: string; username: string; displayName: string; role: WebRole; organization: string | null; mustChange: boolean; disabled: boolean }
 export interface Session { id: string; csrf: string; user: WebUser }
 
 const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
@@ -47,44 +47,60 @@ export function passwordProblem(pw: string, username?: string): string | null {
 }
 
 /* ---------- Usuarios ---------- */
-const toUser = (r: any): WebUser => ({ id: r.id, username: r.username, displayName: r.display_name, role: r.role, mustChange: r.must_change, disabled: r.disabled });
+const normOrgInput = (s?: string | null): string | null => {
+  const t = (s ?? "").trim().slice(0, 200);
+  return t ? t : null;
+};
+const toUser = (r: any): WebUser => ({ id: r.id, username: r.username, displayName: r.display_name, role: r.role, organization: (r.organization ?? null) as string | null, mustChange: r.must_change, disabled: r.disabled });
 const USERNAME_RE = /^[a-z0-9._-]{3,40}$/;
 
 export class Auth {
   constructor(private store: Store) {}
   private get db() { return this.store.db; }
 
-  async createUser(o: { username: string; displayName?: string; role: WebRole; password: string; mustChange?: boolean }, by: { actor: string; role: "authorizer" }): Promise<{ ok: true; user: WebUser } | { ok: false; error: string }> {
+  async createUser(o: { username: string; displayName?: string; role: WebRole; organization?: string | null; password: string; mustChange?: boolean }, by: { actor: string; role: "authorizer" }): Promise<{ ok: true; user: WebUser } | { ok: false; error: string }> {
     const username = o.username.trim().toLowerCase();
     if (!USERNAME_RE.test(username)) return { ok: false, error: "El usuario debe tener entre 3 y 40 caracteres: letras minúsculas, números, punto, guion o guion bajo." };
     if (!WEB_ROLES.includes(o.role)) return { ok: false, error: "Rol no válido." };
     const problem = passwordProblem(o.password, username);
     if (problem) return { ok: false, error: problem };
     if ((await this.db.query("select 1 from public.users where username=$1", [username])).length) return { ok: false, error: "Ese usuario ya existe." };
-    const row = (await this.db.query("insert into public.users (username, display_name, password_hash, role, must_change) values ($1,$2,$3,$4,$5) returning *",
-      [username, (o.displayName ?? "").trim().slice(0, 80), await hashPassword(o.password), o.role, o.mustChange ?? true]))[0];
-    await this.store.audit({ actor: by.actor, role: by.role, action: "user:create", payload: { username, role: o.role } });
+    const org = normOrgInput(o.organization);
+    const row = (await this.db.query("insert into public.users (username, display_name, password_hash, role, organization, must_change) values ($1,$2,$3,$4,$5,$6) returning *",
+      [username, (o.displayName ?? "").trim().slice(0, 80), await hashPassword(o.password), o.role, org, o.mustChange ?? true]))[0];
+    await this.store.audit({ actor: by.actor, role: by.role, action: "user:create", payload: { username, role: o.role, organization: org ?? undefined } });
     return { ok: true, user: toUser(row) };
   }
 
-  async listUsers() {
-    return (await this.db.query("select * from public.users order by username")).map(r => ({ ...toUser(r), lockedUntil: r.locked_until ? new Date(r.locked_until).toISOString() : null, lastLogin: r.last_login ? new Date(r.last_login).toISOString() : null, createdAt: new Date(r.created_at).toISOString() }));
+  async getUser(id: string): Promise<WebUser | null> {
+    const r = (await this.db.query("select * from public.users where id=$1", [id]))[0];
+    return r ? toUser(r) : null;
+  }
+
+  async listUsers(organization?: string | null) {
+    const org = normOrgInput(organization);
+    const rows = org
+      ? await this.db.query("select * from public.users where lower(trim(organization))=lower(trim($1)) order by username", [org])
+      : await this.db.query("select * from public.users order by username");
+    return rows.map(r => ({ ...toUser(r), lockedUntil: r.locked_until ? new Date(r.locked_until).toISOString() : null, lastLogin: r.last_login ? new Date(r.last_login).toISOString() : null, createdAt: new Date(r.created_at).toISOString() }));
   }
 
   private async activeAuthorizers(exceptId: string): Promise<number> {
     return Number((await this.db.query("select count(*) n from public.users where role='authorizer' and not disabled and id<>$1", [exceptId]))[0].n);
   }
 
-  /** Deshabilitar / cambiar rol: nunca se deja el sistema sin un authorizer activo. */
-  async updateUser(id: string, patch: { disabled?: boolean; role?: WebRole; unlock?: boolean }, by: { actor: string; role: "authorizer" }): Promise<{ ok: true } | { ok: false; error: string }> {
+  /** Deshabilitar / cambiar rol / cambiar organización: nunca se deja el sistema sin un authorizer activo. */
+  async updateUser(id: string, patch: { disabled?: boolean; role?: WebRole; organization?: string | null; unlock?: boolean }, by: { actor: string; role: "authorizer" }): Promise<{ ok: true } | { ok: false; error: string }> {
     const u = (await this.db.query("select * from public.users where id=$1", [id]))[0];
     if (!u) return { ok: false, error: "Usuario no encontrado." };
     const losesAuthorizer = u.role === "authorizer" && !u.disabled && ((patch.disabled === true) || (patch.role !== undefined && patch.role !== "authorizer"));
     if (losesAuthorizer && (await this.activeAuthorizers(id)) === 0) return { ok: false, error: "Debe quedar al menos un authorizer activo." };
     if (patch.role !== undefined && !WEB_ROLES.includes(patch.role)) return { ok: false, error: "Rol no válido." };
-    await this.db.query("update public.users set disabled=coalesce($2, disabled), role=coalesce($3, role), failed_attempts=case when $4 then 0 else failed_attempts end, locked_until=case when $4 then null else locked_until end where id=$1",
-      [id, patch.disabled ?? null, patch.role ?? null, patch.unlock === true]);
-    if (patch.disabled === true || patch.role !== undefined) await this.db.query("delete from public.sessions where user_id=$1", [id]); // cierra sus sesiones
+    const setOrg = patch.organization !== undefined;
+    const orgVal = setOrg ? normOrgInput(patch.organization) : null;
+    await this.db.query("update public.users set disabled=coalesce($2, disabled), role=coalesce($3, role), organization=case when $5 then $6 else organization end, failed_attempts=case when $4 then 0 else failed_attempts end, locked_until=case when $4 then null else locked_until end where id=$1",
+      [id, patch.disabled ?? null, patch.role ?? null, patch.unlock === true, setOrg, orgVal]);
+    if (patch.disabled === true || patch.role !== undefined || setOrg) await this.db.query("delete from public.sessions where user_id=$1", [id]); // cierra sus sesiones
     await this.store.audit({ actor: by.actor, role: by.role, action: "user:update", payload: { username: u.username, ...patch } });
     return { ok: true };
   }
