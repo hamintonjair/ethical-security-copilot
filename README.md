@@ -41,31 +41,50 @@ El servidor HTTP (`dist/http.js`) es sin estado, con token Bearer y rol fijado p
 Build: `npm ci --include=dev && npm run build` · Start: `npm start` · Health check: `/healthz`
 
 Variables de entorno (créalas en el panel de Render; **nunca** en el repositorio):
-| Variable | Contenido |
-|---|---|
-| `ESC_SIGNING_KEY` | Clave de firma (mín. 32 car.). Debe ser la **misma** que uses en el CLI. |
-| `ESC_HTTP_TOKEN` | Token Bearer de los clientes MCP (mín. 32 car.). |
-| `ESC_DATABASE_URL` | Cadena del **Session pooler** de Supabase (Render no tiene IPv6; la conexión directa de Supabase sí lo exige). |
-| `ESC_DATABASE_CA` | Certificado CA de Supabase en PEM (Database → Settings → SSL configuration). TLS siempre se verifica. |
-| `ESC_ALLOWED_HOSTS` | Opcional: dominios propios adicionales. `RENDER_EXTERNAL_HOSTNAME` ya se acepta. |
+| Variable | Obligatoria | Contenido |
+|---|---|---|
+| `NODE_VERSION` | Recomendada | Versión de Node.js en Render (`22` o superior). |
+| `ESC_SIGNING_KEY` | Sí | Clave de firma (mín. 32 car.). Debe ser la **misma** que uses en el CLI. |
+| `ESC_HTTP_TOKEN` | Sí | Token Bearer de los clientes MCP (mín. 32 car.). |
+| `ESC_DATABASE_URL` | Sí | Cadena del **Session pooler** de Supabase (Render no tiene IPv6; la conexión directa de Supabase sí lo exige). |
+| `ESC_DATABASE_CA` | Sí (Supabase) | Certificado CA de Supabase en PEM (Database → Settings → SSL configuration). TLS siempre se verifica. (En local también sirve `ESC_DATABASE_CA_FILE`). |
+| `ESC_ALLOWED_HOSTS` | Opcional | Dominios propios adicionales separados por coma. `RENDER_EXTERNAL_HOSTNAME` ya se acepta. |
+| `ESC_ROLE` | Opcional | Rol del transporte HTTP MCP (`agent` por defecto; solo admite `agent`, `analyst` o `auditor`). |
+| `PORT` | Automática | Puerto HTTP asignado por Render (por defecto `3000`). |
+
+*(Nota: si en despliegues anteriores tenías variables `GOOGLE_WORKSPACE_CLIENT_ID`, `GOOGLE_WORKSPACE_CLIENT_SECRET` o `GOOGLE_WORKSPACE_REDIRECT_URI`, ya son obsoletas y puedes eliminarlas de Render: los conectores OAuth de correo/identidad se sustituyeron por el webhook firmado + motor de correlación).*
 
 Cliente MCP remoto: URL `https://<servicio>.onrender.com/mcp` con cabecera `Authorization: Bearer <ESC_HTTP_TOKEN>`.
 Para el CLI humano apunta a la misma base: `ESC_DATABASE_URL=… ESC_SIGNING_KEY=… npx tsx src/cli.ts …`.
 
-## Interfaz web
+## Interfaz web y creación de usuarios
 
-Consola en `/app/` (misma instancia que el MCP en `/mcp`): panel, evaluaciones con ciclo de vida, planes (aprobación humana), hallazgos, informes, auditoría con verificación de la cadena y gestión de usuarios.
+Consola en `/app/` (misma instancia que el MCP en `/mcp`): panel, Escudo Preventivo, evaluaciones con ciclo de vida, planes (aprobación humana), hallazgos, informes, auditoría con verificación de la cadena y gestión de usuarios.
 
+- **Sin registro público:** por seguridad, la pantalla de login no permite auto-registro.
 - Cuentas propias (usuario + contraseña, scrypt), sesión con cookie `HttpOnly`/`SameSite=Strict`, token CSRF, bloqueo tras 5 fallos y cierre por inactividad (30 min).
 - Roles: `authorizer`, `operator`, `analyst`, `auditor`.
 - La consola también puede lanzar módulos y usar el kill switch directamente (no solo por MCP): `POST /api/assessments/:id/scan` y `POST /api/scan/stop` (authorizer, operator), con la misma lógica compartida de alcance, ventana, ritmo y aprobación de plan (`src/scan.ts`).
-- Primer usuario (una sola vez, desde tu equipo, con la misma `ESC_DATABASE_URL` y `ESC_SIGNING_KEY` que Render):
+
+### 1. Crear el primer usuario autorizado (una sola vez, al desplegar)
+Quien clone o despliegue el repositorio debe aplicar primero las migraciones de `supabase/migrations/` en su base de datos y crear el primer usuario `authorizer` desde la terminal, apuntando a la **misma** `ESC_DATABASE_URL` y `ESC_SIGNING_KEY` que usa Render:
 
 ```bash
+# Linux / macOS
 ESC_DATABASE_URL="..." ESC_SIGNING_KEY="..." npx tsx src/cli.ts create-user <usuario> authorizer
 ```
 
-La contraseña se pide oculta y deberá cambiarse al primer acceso. Otros comandos: `reset-password`, `unlock-user`, `list-users`.
+```powershell
+# Windows (PowerShell)
+$env:ESC_DATABASE_URL="..."
+$env:ESC_SIGNING_KEY="..."
+npx tsx src/cli.ts create-user <usuario> authorizer
+```
+
+La contraseña temporal se pide oculta (mínimo 12 caracteres) y el sistema obligará a cambiarla en el primer inicio de sesión. Otros comandos de soporte por CLI: `reset-password`, `unlock-user`, `list-users`.
+
+### 2. Crear los demás usuarios (desde la consola web)
+Una vez que el `authorizer` entra a `/app/`, abre el menú **Usuarios** (`#/usuarios`) y pulsa **Nuevo usuario** para crear cuentas de `authorizer`, `operator`, `analyst` o `auditor` con contraseña temporal (que cada persona deberá cambiar al entrar por primera vez). Desde esa misma vista puede cambiar roles, restablecer contraseñas, desbloquear o deshabilitar cuentas.
 
 ## Conectar Claude (OAuth)
 
