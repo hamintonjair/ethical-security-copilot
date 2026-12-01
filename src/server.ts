@@ -11,6 +11,7 @@ import { Gateway } from "./gateway.js";
 import { builtinModules, type Module } from "./modules.js";
 import { broadScopeProblem, type Target } from "./scope.js";
 import { redact } from "./redact.js";
+import { sha256 } from "./crypto.js";
 import { createFinding } from "./findings.js";
 import { buildReport } from "./report.js";
 import { runScanInitiate, runScanStop } from "./scan.js";
@@ -122,12 +123,13 @@ export function createServer(deps: ServerDeps) {
     const d = await allowed("incident_evidence_analyze", incidentId); if (d) return d;
     if (content.length > MAX_EVIDENCE_CHARS) return json({ error: "CONTENT_TOO_LARGE", message: `Máximo ${MAX_EVIDENCE_CHARS} caracteres.` }, true);
     const r = analyzeEvidence(kind, content);
+    const contentSha256 = sha256(content);
     const redacted = redact(content, 8000);
-    const saved = await store.addIncidentEvidence(incidentId, { kind, description, redactedContent: redacted, iocs: r.iocs }, actor);
+    const saved = await store.addIncidentEvidence(incidentId, { kind, description, redactedContent: redacted, iocs: r.iocs, patterns: r.patterns, contentSha256 }, actor);
     if (saved === null) return json({ error: "INCIDENT_NOT_FOUND" }, true);
     if (saved === "CLOSED") return json({ error: "INCIDENT_CLOSED", message: "Este incidente ya está cerrado." }, true);
     const suggestedTypes = suggestIncidentTypes(kind, r.patterns).map((s) => ({ ...s, guidance: TYPE_GUIDANCE[s.type] }));
-    return json({ facts: r.facts, patterns: r.patterns, iocs: r.iocs, evidenceId: saved.id, suggestedTypes,
+    return json({ facts: r.facts, patterns: r.patterns, iocs: r.iocs, evidenceId: saved.id, contentSha256, suggestedTypes,
       note: suggestedTypes.length ? "Son solo sugerencias; pídele al humano que confirme antes de marcarlas con incident_types_set." : undefined });
   });
 
@@ -192,27 +194,27 @@ export function createServer(deps: ServerDeps) {
 
   /* 9. incident_contain_plan — genera reglas; SIEMPRE para que el propio equipo las aplique en su infraestructura */
   server.registerTool("incident_contain_plan", {
-    description: "Genera reglas de bloqueo (firewall, nginx, Cloudflare) a partir de IPs/dominios atacantes, para que el equipo de la organización las aplique en SU PROPIA infraestructura. No las ejecuta ni se conecta a ningún sistema.",
+    description: "Genera reglas de bloqueo (firewall, nginx, Cloudflare, DNS, filtro de correo y teléfonos) a partir de IPs/dominios/correos/teléfonos atacantes, para que el equipo de la organización las aplique en SU PROPIA infraestructura. No las ejecuta ni se conecta a ningún sistema.",
     inputSchema: IncidentContainIn.shape,
-  }, async ({ incidentId, ips, domains, targets }) => {
+  }, async ({ incidentId, ips, domains, emails, phones, targets }) => {
     const d = await allowed("incident_contain_plan", incidentId); if (d) return d;
     const rec = await store.getIncident(incidentId);
     if (!rec) return json({ error: "INCIDENT_NOT_FOUND" }, true);
-    const rules = containmentRules(ips, domains, targets);
-    await store.audit({ actor, role, action: "incident:contain_plan", assessmentId: incidentId, payload: { ips: ips.length, domains: domains.length, targets } });
-    return json({ rules, note: "Estas reglas no se han aplicado en ningún lado. Revísalas y aplícalas tú mismo en tu firewall, tu nginx o tu panel de Cloudflare." });
+    const rules = containmentRules(ips, domains, targets, { emails, phones });
+    await store.audit({ actor, role, action: "incident:contain_plan", assessmentId: incidentId, payload: { ips: ips.length, domains: domains.length, emails: emails.length, phones: phones.length, targets } });
+    return json({ rules, note: "Estas reglas no se han aplicado en ningún lado. Revísalas y aplícalas tú mismo en tu firewall, tu nginx, Cloudflare, DNS o filtro de correo." });
   });
 
   /* 10. incident_report */
   server.registerTool("incident_report", {
-    description: "Genera el informe del incidente: IOCs acumulados, línea de tiempo de evidencia y a quién reportarlo.",
+    description: "Genera el informe del incidente: IOCs acumulados, línea de tiempo de evidencia con hashes SHA-256, bitácora de acciones y a quién reportarlo.",
     inputSchema: IncidentReportIn.shape,
   }, async ({ incidentId, format }) => {
     const d = await allowed("incident_report", incidentId); if (d) return d;
     const rec = await store.getIncident(incidentId);
     if (!rec) return json({ error: "INCIDENT_NOT_FOUND" }, true);
     const aiHistory = await store.listAiMessages("incident", incidentId);
-    const text = buildIncidentReport(rec.incident, rec.evidence, format, aiHistory);
+    const text = buildIncidentReport(rec.incident, rec.evidence, format, aiHistory, rec.actions);
     return { content: [{ type: "text" as const, text }] };
   });
 

@@ -165,6 +165,7 @@ export const IncidentType = z.enum([
 // Herramientas de bloqueo que la organización ya tiene disponibles (firewall/iptables-ufw, nginx, Cloudflare).
 // Marcarlas al abrir el caso solo sirve para preseleccionar el plan de contención; no excluye generar para "all".
 export const ContainmentTool = z.enum(["firewall", "nginx", "cloudflare", "dns_blocklist", "mail_filter"]);
+export const IncidentSeverity = z.enum(["low", "medium", "high", "critical"]);
 export const IncidentCreateIn = z.object({
   organization: z.string().min(1).max(200),
   contactName: z.string().min(1).max(200),
@@ -173,7 +174,31 @@ export const IncidentCreateIn = z.object({
   affectedAssets: z.array(z.string().max(200)).max(50).default([]),
   types: z.array(IncidentType).max(16).default([]), // marcados por el humano al abrir el caso; editables después
   containmentTargets: z.array(ContainmentTool).max(5).default([]), // herramientas de bloqueo que usará el equipo; [] = todas
+  severity: IncidentSeverity.default("medium"),
 });
+export const IncidentUpdateIn = z.object({
+  organization: z.string().trim().min(1).max(200).optional(),
+  contactName: z.string().trim().min(1).max(200).optional(),
+  contactEmail: z.string().trim().email().optional(),
+  summary: z.string().trim().min(5).max(2000).optional(),
+  affectedAssets: z.array(z.string().max(200)).max(50).optional(),
+  severity: IncidentSeverity.optional(),
+});
+export const IncidentActionCategory = z.enum(["containment", "bank_operator", "legal_report", "recovery", "communication", "other"]);
+export const IncidentActionStatus = z.enum(["pending", "in_progress", "done"]);
+export const IncidentActionCreateIn = z.object({
+  title: z.string().trim().min(3).max(300),
+  category: IncidentActionCategory.default("containment"),
+  status: IncidentActionStatus.default("done"),
+  ticketRef: z.string().trim().max(120).default(""),
+  notes: z.string().trim().max(1500).default(""),
+});
+export const IncidentActionUpdateIn = z.object({
+  status: IncidentActionStatus.optional(),
+  ticketRef: z.string().trim().max(120).optional(),
+  notes: z.string().trim().max(1500).optional(),
+});
+export const IncidentTemplateKind = z.enum(["abuse_takedown", "bank_operator_claim", "csirt_legal"]);
 export const IncidentTypesIn = z.object({ types: z.array(IncidentType).max(16) });
 export const IncidentTargetsIn = z.object({ targets: z.array(ContainmentTool).max(5) });
 export const IncidentEvidenceIn = z.object({
@@ -214,6 +239,8 @@ export const IncidentContainIn = z.object({
   incidentId: z.string().uuid(),
   ips: z.array(z.string()).max(500).default([]),
   domains: z.array(z.string()).max(200).default([]),
+  emails: z.array(z.string()).max(200).default([]),
+  phones: z.array(z.string()).max(200).default([]),
   targets: z.union([z.enum(["firewall", "nginx", "cloudflare", "dns_blocklist", "mail_filter", "all"]), z.array(ContainmentTool).min(1).max(5)]).default("all"),
 });
 export const IncidentReportIn = z.object({

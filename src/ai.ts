@@ -8,6 +8,7 @@ import { analyzeEvidence } from "./prevention.js";
 import { createFinding } from "./findings.js";
 import { buildReport } from "./report.js";
 import { redact } from "./redact.js";
+import { sha256 } from "./crypto.js";
 import { PolicyEngine } from "./policy.js";
 import { Gateway } from "./gateway.js";
 import { builtinModules, type Module } from "./modules.js";
@@ -302,7 +303,8 @@ export async function runIncidentAssistant(opts: {
       const description = String(input.description ?? "evidencia aportada en el chat de IA").slice(0, 300);
       const kind = ((EvidenceKindValues as readonly string[]).includes(String(input.kind)) ? input.kind : "other") as EvidenceKindT;
       const r = analyzeEvidence(kind, content);
-      const saved = await store.addIncidentEvidence(incidentId, { kind, description, redactedContent: redact(content, 8000), iocs: r.iocs }, actor);
+      const contentSha256 = sha256(content);
+      const saved = await store.addIncidentEvidence(incidentId, { kind, description, redactedContent: redact(content, 8000), iocs: r.iocs, patterns: r.patterns, contentSha256 }, actor);
       if (saved === null || saved === "CLOSED") return { error: "no se pudo guardar la evidencia" };
       const suggestedTypes = suggestIncidentTypes(kind, r.patterns).map((s) => ({ ...s, guidance: TYPE_GUIDANCE[s.type] }));
       return { evidenceId: saved.id, facts: r.facts, patterns: r.patterns, iocs: r.iocs, suggestedTypes,

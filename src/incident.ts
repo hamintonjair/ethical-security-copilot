@@ -276,8 +276,15 @@ export function analyzeEmailHeaders(text: string): { facts: string[]; patterns: 
 const asCidr = (ip: string) => (ip.includes(":") ? `${ip}/128` : `${ip}/32`);
 
 /** Reglas listas para pegar. Nunca se ejecutan aquí: el equipo de la empresa las aplica en SU propio equipo. */
-export function containmentRules(ips: string[], domains: string[], targets: "firewall" | "nginx" | "cloudflare" | "dns_blocklist" | "mail_filter" | "all" | ContainmentToolT[]): Record<string, string> {
+export function containmentRules(
+  ips: string[],
+  domains: string[],
+  targets: "firewall" | "nginx" | "cloudflare" | "dns_blocklist" | "mail_filter" | "all" | ContainmentToolT[],
+  extra: { emails?: string[]; phones?: string[] } = {},
+): Record<string, string> {
   const out: Record<string, string> = {};
+  const emails = uniq(extra.emails ?? []);
+  const phones = uniq(extra.phones ?? []);
   const list = Array.isArray(targets) ? targets : [targets];
   const want = (t: string) => list.includes("all") || list.includes(t as ContainmentToolT);
   if (want("firewall") && ips.length) out["iptables.sh"] = ["#!/bin/sh", "# Bloqueo de emergencia — revisar antes de aplicar; usar `iptables -D` con la misma línea para revertir.",
@@ -296,47 +303,81 @@ export function containmentRules(ips: string[], domains: string[], targets: "fir
     "# Añadir en DNS Firewall / Blocklist para impedir que cualquier equipo de la red abra estos dominios.",
     ...domains.map(d => `0.0.0.0 ${d}`),
   ].join("\n") + "\n";
-  if (want("mail_filter") && (domains.length || ips.length)) out["mail-filter-blocklist.txt"] = [
+  if (want("mail_filter") && (domains.length || ips.length || emails.length)) out["mail-filter-blocklist.txt"] = [
     "# Reglas de bloqueo para filtro de correo (Google Workspace / Microsoft 365 Exchange Online)",
     "# Google Workspace: Admin Console > Apps > Gmail > Spam, phishing and malware > Blocked senders.",
     "# Microsoft 365: Defender Portal > Policies & rules > Threat policies > Tenant Allow/Block Lists.",
+    ...(emails.length ? ["", "# Remitentes (correos) a bloquear:", ...emails] : []),
     ...(domains.length ? ["", "# Dominios a bloquear:", ...domains] : []),
     ...(ips.length ? ["", "# IPs emisoras sospechosas:", ...ips] : []),
+  ].join("\n") + "\n";
+  if (phones.length) out["telefonos-bloqueo.txt"] = [
+    "# Números telefónicos reportados (Vishing / Smishing / WhatsApp)",
+    "# Bloquear en teléfonos corporativos, PBX/central telefónica y adjuntar al reporte ante operador móvil y CAI Virtual.",
+    ...phones,
   ].join("\n") + "\n";
   if (domains.length) out["dominios-sospechosos.txt"] = domains.join("\n") + "\n# Añadir a listas de bloqueo de DNS/proxy y a la lista negra de correo si corresponde.\n";
   return out;
 }
 
 export interface AiHistoryEntry { question: string; answer: string; actor: string; createdAt: string }
+export interface IncidentActionEntry { id: string; title: string; category: string; status: string; ticketRef: string; notes: string; actor: string; createdAt: string; updatedAt: string }
+export interface IncidentEvidenceEntry { kind: string; description: string; redactedContent: string; iocs: Iocs; patterns?: Pattern[]; contentSha256?: string | null; createdAt: string }
 
-export function buildIncidentReport(inc: { organization: string; contactName: string; contactEmail: string; summary: string; affectedAssets: string[]; status: string; createdAt: string },
-  evidence: { kind: string; description: string; redactedContent: string; iocs: Iocs; createdAt: string }[], format: "markdown" | "json", aiHistory: AiHistoryEntry[] = []) {
+function collectAllIocs(evidence: IncidentEvidenceEntry[]): Iocs {
   const allIocs: Iocs = { ips: [], domains: [], urls: [], hashes: [], emails: [], phones: [] };
   for (const e of evidence) {
     for (const k of ["ips", "domains", "urls", "hashes", "emails", "phones"] as const) {
-      allIocs[k] = uniq([...(allIocs[k] ?? []), ...(e.iocs[k] ?? [])]);
+      allIocs[k] = uniq([...(allIocs[k] ?? []), ...(e.iocs?.[k] ?? [])]);
     }
   }
   if (!allIocs.phones?.length) delete allIocs.phones;
-  if (format === "json") return JSON.stringify({ incident: inc, evidenceCount: evidence.length, iocs: allIocs, evidence, aiHistory }, null, 2);
+  return allIocs;
+}
+
+export function buildIncidentReport(
+  inc: { organization: string; contactName: string; contactEmail: string; summary: string; affectedAssets: string[]; severity?: string; status: string; createdAt: string },
+  evidence: IncidentEvidenceEntry[],
+  format: "markdown" | "json",
+  aiHistory: AiHistoryEntry[] = [],
+  actions: IncidentActionEntry[] = [],
+) {
+  const allIocs = collectAllIocs(evidence);
+  if (format === "json") return JSON.stringify({ incident: inc, evidenceCount: evidence.length, actionsCount: actions.length, iocs: allIocs, evidence, actions, aiHistory }, null, 2);
+  const STATUS_ES: Record<string, string> = { pending: "Pendiente", in_progress: "En curso", done: "Ejecutada" };
   const lines = [
-    `# Informe de incidente — ${inc.organization}`, "", `**Estado:** ${inc.status} · **Abierto:** ${inc.createdAt}`,
-    `**Reportado por:** ${inc.contactName} (${inc.contactEmail})`, `**Activos afectados:** ${inc.affectedAssets.join(", ") || "sin especificar"}`, "", `## Resumen`, inc.summary, "",
+    `# Informe de incidente — ${inc.organization}`, "",
+    `**Estado:** ${inc.status} · **Severidad:** ${(inc.severity ?? "medium").toUpperCase()} · **Abierto:** ${inc.createdAt}`,
+    `**Reportado por:** ${inc.contactName} (${inc.contactEmail})`,
+    `**Activos afectados:** ${inc.affectedAssets.join(", ") || "sin especificar"}`, "",
+    `## Resumen`, inc.summary, "",
     `## Indicadores de compromiso (IOCs)`,
-    `- IPs (${allIocs.ips.length}): ${allIocs.ips.join(", ") || "—"}`, `- Dominios (${allIocs.domains.length}): ${allIocs.domains.join(", ") || "—"}`,
-    `- URLs (${allIocs.urls.length}): ${allIocs.urls.join(", ") || "—"}`, `- Hashes (${allIocs.hashes.length}): ${allIocs.hashes.join(", ") || "—"}`,
+    `- IPs (${allIocs.ips.length}): ${allIocs.ips.join(", ") || "—"}`,
+    `- Dominios (${allIocs.domains.length}): ${allIocs.domains.join(", ") || "—"}`,
+    `- URLs (${allIocs.urls.length}): ${allIocs.urls.join(", ") || "—"}`,
+    `- Hashes (${allIocs.hashes.length}): ${allIocs.hashes.join(", ") || "—"}`,
     ...(allIocs.emails.length ? [`- Correos (${allIocs.emails.length}): ${allIocs.emails.join(", ")}`] : []),
     ...(allIocs.phones?.length ? [`- Teléfonos (${allIocs.phones.length}): ${allIocs.phones.join(", ")}`] : []), "",
-    `## Línea de tiempo de evidencia (${evidence.length})`,
-    ...evidence.map(e => `- **${e.createdAt}** · ${e.kind} — ${e.description}`), "",
+    `## Línea de tiempo de evidencia y cadena de custodia (${evidence.length})`,
+    ...evidence.flatMap(e => [
+      `- **${e.createdAt}** · \`${e.kind}\` — ${e.description}${e.contentSha256 ? ` · SHA-256: \`${e.contentSha256}\`` : ""}`,
+      ...(e.patterns?.length ? e.patterns.map(p => `  - [${p.severity.toUpperCase()}] ${p.title}: ${p.detail}`) : []),
+    ]), "",
+    ...(actions.length ? [
+      `## Bitácora de acciones de contención y radicados (${actions.length})`,
+      ...actions.map(a => `- **${a.createdAt}** · [${STATUS_ES[a.status] ?? a.status}] **${a.title}** (${a.category}, por ${a.actor})${a.ticketRef ? ` · Radicado/Ticket: \`${a.ticketRef}\`` : ""}${a.notes ? ` — ${a.notes}` : ""}`),
+      "",
+    ] : []),
     `## A quién reportar`,
     `- **Hosting del atacante**: busca el abuse contact del rango de IP con \`whois <ip>\` y repórtalo con la evidencia (logs, fecha/hora en UTC, IOCs).`,
-    `- **CSIRT nacional (Colombia)**: colCERT — https://www.colcert.gov.co — y la Policía Nacional (Centro Cibernético) para denuncia formal.`,
+    `- **CSIRT nacional (Colombia)**: colCERT — https://www.colcert.gov.co — y la Policía Nacional (CAI Virtual: https://caivirtual.policia.gov.co) para denuncia formal.`,
     `- **CERT/CSIRT de tu país** si no es Colombia: busca el CSIRT nacional correspondiente.`,
-    `- **Tu proveedor de hosting/CDN**: para bloqueo a su nivel y, si hay exfiltración, para preservar logs.`, "",
+    `- **Tu proveedor de hosting/CDN, banco u operador móvil**: para bloqueo inmediato, preservación de logs y radicado formal.`, "",
     `## Preservar evidencia para una denuncia`,
-    `- No alteres los logs originales; trabaja sobre copias.`, `- Anota fecha y hora en UTC de cada evento.`, `- Guarda los encabezados completos de los correos (no solo el cuerpo).`,
-    `- Calcula y guarda el hash (SHA-256) de cada archivo de evidencia antes de compartirlo.`, "",
+    `- No alteres los logs originales; trabaja sobre copias.`,
+    `- Anota fecha y hora en UTC de cada evento.`,
+    `- Guarda los encabezados completos de los correos (no solo el cuerpo).`,
+    `- Verifica los hashes SHA-256 registrados en este informe al compartir evidencia con autoridades.`, "",
   ];
   if (aiHistory.length) {
     lines.push(`## Historial del asistente de IA (${aiHistory.length})`,
@@ -344,6 +385,138 @@ export function buildIncidentReport(inc: { organization: string; contactName: st
       ...aiHistory.flatMap(m => [`**${m.createdAt} · ${m.actor} preguntó:**`, m.question, "", m.answer, ""]));
   }
   return lines.join("\n");
+}
+
+export type IncidentTemplateKindT = "abuse_takedown" | "bank_operator_claim" | "csirt_legal";
+
+/** Genera cartas/reportes listos para copiar y enviar a registradores/hosting (Takedown), bancos/operadores o CAI Virtual / colCERT. */
+export function buildActionableTemplate(
+  inc: { organization: string; contactName: string; contactEmail: string; summary: string; affectedAssets: string[]; severity?: string; createdAt: string },
+  evidence: IncidentEvidenceEntry[],
+  actions: IncidentActionEntry[],
+  kind: IncidentTemplateKindT,
+): { title: string; filename: string; text: string } {
+  const iocs = collectAllIocs(evidence);
+  const nowUtc = new Date().toISOString();
+
+  if (kind === "abuse_takedown") {
+    return {
+      title: "Reporte Abuse / Takedown (Hosting y Registrador)",
+      filename: `takedown-abuse-${inc.organization.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}.txt`,
+      text: [
+        `Subject: [URGENT ABUSE / PHISHING TAKEDOWN] Malicious infrastructure targeting ${inc.organization}`,
+        ``,
+        `Hello Abuse & Trust/Safety Team,`,
+        ``,
+        `We are formally reporting active malicious activity (phishing / brand impersonation / unauthorized attack) affecting ${inc.organization}.`,
+        `Date/Time (UTC): ${nowUtc} (Incident opened: ${inc.createdAt})`,
+        `Severity: ${(inc.severity ?? "high").toUpperCase()}`,
+        ``,
+        `Summary:`,
+        inc.summary,
+        ``,
+        `Indicators of Compromise (IOCs) to suspend / investigate:`,
+        `- Malicious URLs: ${iocs.urls.join(", ") || "N/A"}`,
+        `- Domains: ${iocs.domains.join(", ") || "N/A"}`,
+        `- Source IPs: ${iocs.ips.join(", ") || "N/A"}`,
+        `- Sender Emails: ${iocs.emails.join(", ") || "N/A"}`,
+        ``,
+        `Forensic Evidence Integrity (SHA-256 of raw evidence collected):`,
+        ...(evidence.length
+          ? evidence.map((e) => `- [${e.createdAt}] ${e.description} (SHA-256: ${e.contentSha256 ?? "N/A"})`)
+          : ["- Available upon request."]),
+        ``,
+        `Requested Action:`,
+        `1. Immediately suspend / take down the reported phishing URLs/domains or block abusive traffic from the listed IPs.`,
+        `2. Preserve relevant access/registration logs for law enforcement / CSIRT inquiry.`,
+        ``,
+        `Point of Contact:`,
+        `${inc.contactName} — ${inc.contactEmail}`,
+      ].join("\n"),
+    };
+  }
+
+  if (kind === "bank_operator_claim") {
+    return {
+      title: "Reclamación formal para Banco / Billetera / Operador Móvil",
+      filename: `reclamacion-banco-operador-${inc.organization.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}.txt`,
+      text: [
+        `ASUNTO: RECLAMACIÓN FORMAL POR FRAUDE / SUPLANTACIÓN / ACCESO NO AUTORIZADO`,
+        `Fecha y hora (UTC): ${nowUtc}`,
+        `Titular / Organización: ${inc.organization}`,
+        `Contacto: ${inc.contactName} (${inc.contactEmail})`,
+        `Activos / Productos afectados: ${inc.affectedAssets.join(", ") || "Especificar producto/línea"}`,
+        ``,
+        `1. HECHOS REPORTADOS`,
+        inc.summary,
+        ``,
+        `2. INDICADORES Y PRUEBAS RECOPILADAS`,
+        `- Números telefónicos involucrados: ${(iocs.phones ?? []).join(", ") || "Ninguno registrado"}`,
+        `- Enlaces / dominios fraudulentos: ${[...iocs.urls, ...iocs.domains].join(", ") || "Ninguno registrado"}`,
+        `- Correos remitentes: ${iocs.emails.join(", ") || "Ninguno registrado"}`,
+        `- IPs detectadas: ${iocs.ips.join(", ") || "Ninguna registrada"}`,
+        ``,
+        `3. ACCIONES YA EJECUTADAS Y RADICADOS PREVIOS`,
+        ...(actions.length
+          ? actions.map((a) => `- [${a.createdAt}] ${a.title} — Estado: ${a.status}${a.ticketRef ? ` · Radicado: ${a.ticketRef}` : ""}`)
+          : ["- Pendiente de registrar radicados en la bitácora del incidente."]),
+        ``,
+        `4. CADENA DE CUSTODIA (SHA-256 DE EVIDENCIA)`,
+        ...(evidence.length
+          ? evidence.map((e) => `- ${e.createdAt} · ${e.description} · SHA-256: ${e.contentSha256 ?? "N/A"}`)
+          : ["- Sin evidencia adjunta todavía."]),
+        ``,
+        `5. SOLICITUD FORMAL`,
+        `- Bloqueo inmediato y preventivo de productos, canales digitales y/o línea móvil (en caso de SIM Swapping).`,
+        `- Preservación de registros de transacciones, direcciones IP, IMEI/dispositivo y grabaciones.`,
+        `- Emisión de número de radicado formal y respuesta escrita dentro de los términos legales vigentes.`,
+      ].join("\n"),
+    };
+  }
+
+  return {
+    title: "Paquete de denuncia CAI Virtual / colCERT / Fiscalía",
+    filename: `denuncia-csirt-cai-${inc.organization.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}.txt`,
+    text: [
+      `REPORTE TÉCNICO DE INCIDENTE CIBERNÉTICO — CAI VIRTUAL / colCERT / FISCALÍA`,
+      `Fecha de generación (UTC): ${nowUtc}`,
+      `Víctima / Organización: ${inc.organization}`,
+      `Denunciante / Contacto técnico: ${inc.contactName} (${inc.contactEmail})`,
+      `Inicio registrado del incidente (UTC): ${inc.createdAt}`,
+      `Severidad: ${(inc.severity ?? "high").toUpperCase()}`,
+      `Activos afectados: ${inc.affectedAssets.join(", ") || "Sin especificar"}`,
+      ``,
+      `1. DESCRIPCIÓN DEL ATAQUE`,
+      inc.summary,
+      ``,
+      `2. INDICADORES TÉCNICOS DE COMPROMISO (IOCs)`,
+      `- IPs: ${iocs.ips.join(", ") || "—"}`,
+      `- Dominios: ${iocs.domains.join(", ") || "—"}`,
+      `- URLs: ${iocs.urls.join(", ") || "—"}`,
+      `- Correos: ${iocs.emails.join(", ") || "—"}`,
+      `- Teléfonos: ${(iocs.phones ?? []).join(", ") || "—"}`,
+      `- Hashes de archivos: ${iocs.hashes.join(", ") || "—"}`,
+      ``,
+      `3. EVIDENCIA PRESERVADA Y HASHES SHA-256 (CADENA DE CUSTODIA)`,
+      ...(evidence.length
+        ? evidence.flatMap((e, idx) => [
+            `${idx + 1}. [${e.createdAt}] (${e.kind}) ${e.description}`,
+            `   SHA-256 original: ${e.contentSha256 ?? "No calculado"}`,
+            ...(e.patterns?.length ? e.patterns.map((p) => `   Hallazgo [${p.severity.toUpperCase()}]: ${p.title}`) : []),
+          ])
+        : ["- Sin evidencia registrada."]),
+      ``,
+      `4. ACCIONES DE CONTENCIÓN Y RADICADOS`,
+      ...(actions.length
+        ? actions.map((a) => `- [${a.createdAt}] ${a.title} (${a.status})${a.ticketRef ? ` · Radicado: ${a.ticketRef}` : ""}`)
+        : ["- Sin acciones registradas en bitácora."]),
+      ``,
+      `Canales oficiales Colombia:`,
+      `- CAI Virtual Policía Nacional: https://caivirtual.policia.gov.co/`,
+      `- colCERT: https://www.colcert.gov.co/`,
+      `- Fiscalía General de la Nación (ADenunciar): https://adenunciar.policia.gov.co/`,
+    ].join("\n"),
+  };
 }
 
 export const MAX_EVIDENCE_CHARS = 50_000;

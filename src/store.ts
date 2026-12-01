@@ -88,19 +88,36 @@ export class Store {
 
 
   /* ---------- Incidentes (Respuesta a Incidentes / Defensa Activa) ---------- */
-  async createIncident(input: { organization: string; contactName: string; contactEmail: string; summary: string; affectedAssets: string[]; types?: string[]; containmentTargets?: string[]; source?: "manual" | "correlation" }, createdBy: string, fetchImpl: AlertFetchFn = fetch) {
-    const id = randomUUID(), createdAt = new Date().toISOString(), types = input.types ?? [], containmentTargets = input.containmentTargets ?? [], source = input.source ?? "manual";
+  async createIncident(input: { organization: string; contactName: string; contactEmail: string; summary: string; affectedAssets: string[]; types?: string[]; containmentTargets?: string[]; severity?: "low" | "medium" | "high" | "critical"; source?: "manual" | "correlation" }, createdBy: string, fetchImpl: AlertFetchFn = fetch) {
+    const id = randomUUID(), createdAt = new Date().toISOString(), types = input.types ?? [], containmentTargets = input.containmentTargets ?? [], severity = input.severity ?? "medium", source = input.source ?? "manual";
     await this.db.query(
-      `insert into public.incidents (id, organization, contact_name, contact_email, summary, affected_assets, types, containment_targets, source, created_by, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [id, input.organization, input.contactName, input.contactEmail, input.summary, JSON.stringify(input.affectedAssets), types, containmentTargets, source, createdBy, createdAt]);
-    await this.audit({ actor: createdBy, role: source === "correlation" ? "agent" : "authorizer", action: source === "correlation" ? "incident:auto_opened_by_correlation" : "incident:open", assessmentId: id, payload: { organization: input.organization, types, containmentTargets, source } });
-    await sendAlertIfDue(this, { kind: "incident_open", title: `Incidente abierto: ${input.organization}`, incidentId: id }, fetchImpl);
-    return { id, status: "open" as const, createdAt, createdBy, ...input, types, containmentTargets, source };
+      `insert into public.incidents (id, organization, contact_name, contact_email, summary, affected_assets, types, containment_targets, severity, source, created_by, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [id, input.organization, input.contactName, input.contactEmail, input.summary, JSON.stringify(input.affectedAssets), types, containmentTargets, severity, source, createdBy, createdAt]);
+    await this.audit({ actor: createdBy, role: source === "correlation" ? "agent" : "authorizer", action: source === "correlation" ? "incident:auto_opened_by_correlation" : "incident:open", assessmentId: id, payload: { organization: input.organization, types, containmentTargets, severity, source } });
+    await sendAlertIfDue(this, { kind: "incident_open", title: `Incidente abierto (${severity}): ${input.organization}`, incidentId: id }, fetchImpl);
+    return { id, status: "open" as const, createdAt, createdBy, ...input, types, containmentTargets, severity, source };
   }
 
   private incidentRow(r: any) {
     return { id: r.id, organization: r.organization, contactName: r.contact_name, contactEmail: r.contact_email, summary: r.summary,
-      affectedAssets: r.affected_assets, types: r.types ?? [], containmentTargets: r.containment_targets ?? [], status: r.status, source: r.source ?? "manual", createdBy: r.created_by, createdAt: iso(r.created_at), closedAt: r.closed_at ? iso(r.closed_at) : null };
+      affectedAssets: r.affected_assets, types: r.types ?? [], containmentTargets: r.containment_targets ?? [], severity: (r.severity ?? "medium") as "low" | "medium" | "high" | "critical", status: r.status, source: r.source ?? "manual", createdBy: r.created_by, createdAt: iso(r.created_at), closedAt: r.closed_at ? iso(r.closed_at) : null };
+  }
+
+  async updateIncidentDetails(id: string, patch: { organization?: string; contactName?: string; contactEmail?: string; summary?: string; affectedAssets?: string[]; severity?: "low" | "medium" | "high" | "critical" }, actor: string, role: Role): Promise<boolean> {
+    const cur = (await this.db.query("select * from public.incidents where id=$1", [id]))[0];
+    if (!cur || cur.status === "closed") return false;
+    const organization = patch.organization ?? cur.organization;
+    const contactName = patch.contactName ?? cur.contact_name;
+    const contactEmail = patch.contactEmail ?? cur.contact_email;
+    const summary = patch.summary ?? cur.summary;
+    const affectedAssets = patch.affectedAssets !== undefined ? JSON.stringify(patch.affectedAssets) : JSON.stringify(cur.affected_assets ?? []);
+    const severity = patch.severity ?? cur.severity ?? "medium";
+    await this.db.query(
+      "update public.incidents set organization=$2, contact_name=$3, contact_email=$4, summary=$5, affected_assets=$6::jsonb, severity=$7 where id=$1",
+      [id, organization, contactName, contactEmail, summary, affectedAssets, severity],
+    );
+    await this.audit({ actor, role, action: "incident:details_updated", assessmentId: id, payload: { organization, severity } });
+    return true;
   }
 
   /** El humano marca o ajusta los tipos de incidente (check-out); nunca se llama automáticamente desde la detección. */
@@ -125,24 +142,56 @@ export class Store {
     const r = (await this.db.query("select * from public.incidents where id=$1", [id]))[0];
     if (!r) return null;
     const evidence = (await this.db.query("select * from public.incident_evidence where incident_id=$1 order by created_at asc", [id]))
-      .map(e => ({ id: e.id, kind: e.kind, description: e.description, redactedContent: e.redacted_content, iocs: e.iocs, createdBy: e.created_by, createdAt: iso(e.created_at) }));
-    return { incident: this.incidentRow(r), evidence };
+      .map(e => ({ id: e.id, kind: e.kind, description: e.description, redactedContent: e.redacted_content, iocs: e.iocs, patterns: Array.isArray(e.patterns) ? e.patterns : [], contentSha256: (e.content_sha256 ?? null) as string | null, createdBy: e.created_by, createdAt: iso(e.created_at) }));
+    const actions = (await this.db.query("select * from public.incident_actions where incident_id=$1 order by created_at asc", [id]))
+      .map(a => ({ id: a.id as string, title: a.title as string, category: a.category as string, status: a.status as "pending" | "in_progress" | "done", ticketRef: (a.ticket_ref ?? "") as string, notes: (a.notes ?? "") as string, actor: a.actor as string, createdAt: iso(a.created_at), updatedAt: iso(a.updated_at) }));
+    return { incident: this.incidentRow(r), evidence, actions };
   }
 
   async listIncidents() {
-    return (await this.db.query("select i.*, (select count(*) from public.incident_evidence e where e.incident_id = i.id) evidence_count from public.incidents i order by created_at desc"))
-      .map(r => ({ ...this.incidentRow(r), evidenceCount: Number(r.evidence_count) }));
+    return (await this.db.query("select i.*, (select count(*) from public.incident_evidence e where e.incident_id = i.id) evidence_count, (select count(*) from public.incident_actions a where a.incident_id = i.id) action_count from public.incidents i order by created_at desc"))
+      .map(r => ({ ...this.incidentRow(r), evidenceCount: Number(r.evidence_count), actionCount: Number(r.action_count) }));
   }
 
-  async addIncidentEvidence(incidentId: string, e: { kind: string; description: string; redactedContent: string; iocs: unknown }, actor: string) {
+  async addIncidentEvidence(incidentId: string, e: { kind: string; description: string; redactedContent: string; iocs: unknown; patterns?: unknown[]; contentSha256?: string | null }, actor: string) {
     const r = (await this.db.query("select status from public.incidents where id=$1", [incidentId]))[0];
     if (!r) return null;
     if (r.status === "closed") return "CLOSED" as const;
     const id = randomUUID(), createdAt = new Date().toISOString();
-    await this.db.query("insert into public.incident_evidence (id, incident_id, kind, description, redacted_content, iocs, created_by, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8)",
-      [id, incidentId, e.kind, e.description, e.redactedContent, JSON.stringify(e.iocs), actor, createdAt]);
-    await this.audit({ actor, role: "analyst", action: "incident:evidence_added", assessmentId: incidentId, payload: { kind: e.kind, description: e.description } });
+    await this.db.query("insert into public.incident_evidence (id, incident_id, kind, description, redacted_content, iocs, patterns, content_sha256, created_by, created_at) values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)",
+      [id, incidentId, e.kind, e.description, e.redactedContent, JSON.stringify(e.iocs), JSON.stringify(e.patterns ?? []), e.contentSha256 ?? null, actor, createdAt]);
+    await this.audit({ actor, role: "analyst", action: "incident:evidence_added", assessmentId: incidentId, payload: { kind: e.kind, description: e.description, sha256: e.contentSha256 ?? undefined } });
     return { id, createdAt };
+  }
+
+  async addIncidentAction(incidentId: string, input: { title: string; category?: string; status?: "pending" | "in_progress" | "done"; ticketRef?: string; notes?: string }, actor: string, role: Role) {
+    const r = (await this.db.query("select status from public.incidents where id=$1", [incidentId]))[0];
+    if (!r) return null;
+    if (r.status === "closed") return "CLOSED" as const;
+    const id = randomUUID(), now = new Date().toISOString();
+    const category = input.category ?? "containment", status = input.status ?? "done", ticketRef = input.ticketRef ?? "", notes = input.notes ?? "";
+    await this.db.query(
+      "insert into public.incident_actions (id, incident_id, title, category, status, ticket_ref, notes, actor, created_at, updated_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)",
+      [id, incidentId, input.title, category, status, ticketRef, notes, actor, now],
+    );
+    await this.audit({ actor, role, action: "incident:action_added", assessmentId: incidentId, payload: { actionId: id, category, status, ticketRef: ticketRef || undefined } });
+    return { id, title: input.title, category, status, ticketRef, notes, actor, createdAt: now, updatedAt: now };
+  }
+
+  async updateIncidentAction(incidentId: string, actionId: string, patch: { status?: "pending" | "in_progress" | "done"; ticketRef?: string; notes?: string }, actor: string, role: Role) {
+    const inc = (await this.db.query("select status from public.incidents where id=$1", [incidentId]))[0];
+    if (!inc || inc.status === "closed") return null;
+    const cur = (await this.db.query("select * from public.incident_actions where id=$1 and incident_id=$2", [actionId, incidentId]))[0];
+    if (!cur) return null;
+    const status = patch.status ?? cur.status;
+    const ticketRef = patch.ticketRef !== undefined ? patch.ticketRef : (cur.ticket_ref ?? "");
+    const notes = patch.notes !== undefined ? patch.notes : (cur.notes ?? "");
+    await this.db.query(
+      "update public.incident_actions set status=$3, ticket_ref=$4, notes=$5, updated_at=now() where id=$1 and incident_id=$2",
+      [actionId, incidentId, status, ticketRef, notes],
+    );
+    await this.audit({ actor, role, action: "incident:action_updated", assessmentId: incidentId, payload: { actionId, status, ticketRef: ticketRef || undefined } });
+    return { id: actionId, title: cur.title as string, category: cur.category as string, status, ticketRef, notes, actor: cur.actor as string, createdAt: iso(cur.created_at), updatedAt: new Date().toISOString() };
   }
 
   /* ---------- Historial del Asistente de IA (incidentes y evaluaciones) ---------- */

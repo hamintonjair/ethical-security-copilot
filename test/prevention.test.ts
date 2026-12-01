@@ -7,7 +7,8 @@ import { createServer } from "../src/server.js";
 import { evaluateThreat, PREVENTION_GUIDES } from "../src/prevention.js";
 import { computePostureScore, buildPostureReport, POSTURE_CONTROLS } from "../src/posture.js";
 import { generateLookalikeDomains, checkTyposquatting, enrichIocs } from "../src/threat_intel.js";
-import { containmentRules } from "../src/incident.js";
+import { containmentRules, buildIncidentReport, buildActionableTemplate } from "../src/incident.js";
+import { sha256 } from "../src/crypto.js";
 
 const KEY = Buffer.from("prevent-key-prevent-key-12345678");
 
@@ -181,8 +182,70 @@ test("Fase 3 y 4 — Typosquatting DNS, Threat Intel (URLhaus/RDAP/DNSBL) y cont
   assert.equal(intel.items.find((i) => i.kind === "domain")?.verdict, "suspicious");
   assert.equal(intel.items.find((i) => i.kind === "ip")?.verdict, "malicious");
 
-  const rules = containmentRules(["203.0.113.9"], ["phish-nuevo.xyz"], ["dns_blocklist", "mail_filter"]);
+  const rules = containmentRules(["203.0.113.9"], ["phish-nuevo.xyz"], ["dns_blocklist", "mail_filter"], { emails: ["estafa@phish-nuevo.xyz"], phones: ["+57 300 555 0199"] });
   assert.match(rules["dns-blocklist.txt"], /0\.0\.0\.0 phish-nuevo\.xyz/);
-  assert.match(rules["mail-filter-blocklist.txt"], /Google Workspace/);
-  assert.match(rules["mail-filter-blocklist.txt"], /phish-nuevo\.xyz/);
+  assert.match(rules["mail-filter-blocklist.txt"], /estafa@phish-nuevo\.xyz/);
+  assert.match(rules["telefonos-bloqueo.txt"], /\+57 300 555 0199/);
+});
+
+test("Operación real de incidentes: severidad, edición, SHA-256 + patrones persistidos, bitácora y cartas accionables", async () => {
+  const store = await Store.open("memory", KEY);
+  const inc = await store.createIncident({
+    organization: "Pendiente",
+    contactName: "Ana",
+    contactEmail: "ana@empresa.test",
+    summary: "Ataque bancario con SIM swap",
+    affectedAssets: ["Nequi"],
+    severity: "critical",
+  }, "ana");
+
+  const updated = await store.updateIncidentDetails(inc.id, { organization: "Jojama SAS", severity: "high", affectedAssets: ["Nequi", "Línea móvil"] }, "ana", "authorizer");
+  assert.equal(updated, true);
+
+  const rawEv = "Transferencia no reconocida en Nequi y sin señal (+57 300 555 0199) https://nequi-verificacion.xyz/login";
+  const hash = sha256(rawEv);
+  await store.addIncidentEvidence(inc.id, {
+    kind: "bank_alert",
+    description: "Alerta SMS y captura",
+    redactedContent: rawEv,
+    iocs: { ips: [], domains: ["nequi-verificacion.xyz"], urls: ["https://nequi-verificacion.xyz/login"], hashes: [], emails: [], phones: ["+57 300 555 0199"] },
+    patterns: [{ title: "Movimiento no autorizado", severity: "high", detail: "Bloqueo inmediato" }],
+    contentSha256: hash,
+  }, "ana");
+
+  const act = await store.addIncidentAction(inc.id, {
+    title: "Bloqueo de cuenta Nequi",
+    category: "bank_operator",
+    status: "in_progress",
+    ticketRef: "RAD-998877",
+    notes: "Llamada a línea de fraudes",
+  }, "ana", "authorizer");
+  assert.ok(act && act !== "CLOSED");
+
+  const doneAct = await store.updateIncidentAction(inc.id, act.id, { status: "done" }, "ana", "authorizer");
+  assert.equal(doneAct?.status, "done");
+
+  const loaded = await store.getIncident(inc.id);
+  assert.ok(loaded);
+  assert.equal(loaded.incident.organization, "Jojama SAS");
+  assert.equal(loaded.incident.severity, "high");
+  assert.equal(loaded.evidence[0].contentSha256, hash);
+  assert.equal(loaded.evidence[0].patterns.length, 1);
+  assert.equal(loaded.actions.length, 1);
+
+  const report = buildIncidentReport(loaded.incident, loaded.evidence, "markdown", [], loaded.actions);
+  assert.match(report, new RegExp(hash));
+  assert.match(report, /RAD-998877/);
+  assert.match(report, /Movimiento no autorizado/);
+
+  const takedown = buildActionableTemplate(loaded.incident, loaded.evidence, loaded.actions, "abuse_takedown");
+  assert.match(takedown.text, /nequi-verificacion\.xyz/);
+  assert.match(takedown.text, new RegExp(hash));
+
+  const bankClaim = buildActionableTemplate(loaded.incident, loaded.evidence, loaded.actions, "bank_operator_claim");
+  assert.match(bankClaim.text, /RAD-998877/);
+
+  const legal = buildActionableTemplate(loaded.incident, loaded.evidence, loaded.actions, "csirt_legal");
+  assert.match(legal.text, /CAI Virtual/);
+  assert.match(legal.text, new RegExp(hash));
 });

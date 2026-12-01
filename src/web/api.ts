@@ -13,8 +13,9 @@ import { PolicyEngine } from "../policy.js";
 import { Gateway } from "../gateway.js";
 import { runScanInitiate, runScanStop } from "../scan.js";
 import { OAuth, OAuthError } from "../oauth.js";
-import { IncidentCreateIn, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, PreventionCheckIn, TyposquatCheckIn, IocEnrichIn, PostureAuditCreateIn, PostureAuditUpdateIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
-import { containmentRules, buildIncidentReport, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "../incident.js";
+import { IncidentCreateIn, IncidentUpdateIn, IncidentActionCreateIn, IncidentActionUpdateIn, IncidentTemplateKind, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, PreventionCheckIn, TyposquatCheckIn, IocEnrichIn, PostureAuditCreateIn, PostureAuditUpdateIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
+import { containmentRules, buildIncidentReport, buildActionableTemplate, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "../incident.js";
+import { sha256 } from "../crypto.js";
 import { analyzeEvidence, evaluateThreat, PREVENTION_GUIDES } from "../prevention.js";
 import { POSTURE_CATEGORIES, POSTURE_CONTROLS, computePostureScore, buildPostureReport } from "../posture.js";
 import { checkTyposquatting, enrichIocs } from "../threat_intel.js";
@@ -353,7 +354,31 @@ export function createApi(ctx: ApiCtx) {
   route("GET", "/api/incidents/:id", CAN.read, async ({ params }) => {
     const r = await mustFindIncident(params[0]);
     const guidance = Object.fromEntries((r.incident.types ?? []).map((t: string) => [t, TYPE_GUIDANCE[t as keyof typeof TYPE_GUIDANCE]]));
-    return { ...r.incident, evidence: r.evidence, guidance, aiMessages: await store.listAiMessages("incident", r.incident.id) };
+    return { ...r.incident, evidence: r.evidence, actions: r.actions, guidance, aiMessages: await store.listAiMessages("incident", r.incident.id) };
+  });
+  route("POST", "/api/incidents/:id/details", CAN.incidentWork, async ({ s, params, body }) => {
+    const patch = IncidentUpdateIn.parse(body);
+    const ok = await store.updateIncidentDetails(params[0], patch, s.user.username, s.user.role as any);
+    if (!ok) throw new HttpError(400, "INVALID", "No se pudo actualizar (¿el incidente no existe o ya está cerrado?).");
+    return { ok: true };
+  });
+  route("POST", "/api/incidents/:id/actions", CAN.incidentWork, async ({ s, params, body }) => {
+    const input = IncidentActionCreateIn.parse(body);
+    const created = await store.addIncidentAction(params[0], input, s.user.username, s.user.role as any);
+    if (created === null) throw new HttpError(404, "NOT_FOUND", "El incidente no existe.");
+    if (created === "CLOSED") throw new HttpError(400, "INCIDENT_CLOSED", "Este incidente ya está cerrado.");
+    return created;
+  });
+  route("POST", "/api/incidents/:id/actions/:actionId", CAN.incidentWork, async ({ s, params, body }) => {
+    const patch = IncidentActionUpdateIn.parse(body);
+    const updated = await store.updateIncidentAction(params[0], params[1], patch, s.user.username, s.user.role as any);
+    if (!updated) throw new HttpError(404, "NOT_FOUND", "Acción no encontrada o incidente cerrado.");
+    return updated;
+  });
+  route("GET", "/api/incidents/:id/template", ALL, async ({ params, query }) => {
+    const r = await mustFindIncident(params[0]);
+    const kind = IncidentTemplateKind.parse(query.get("kind") ?? "abuse_takedown");
+    return buildActionableTemplate(r.incident, r.evidence, r.actions, kind);
   });
   route("POST", "/api/incidents/:id/status", CAN.openIncident, async ({ s, params, body }) => {
     const status = String(body.status ?? "");
@@ -378,12 +403,13 @@ export function createApi(ctx: ApiCtx) {
     const input = IncidentEvidenceIn.parse({ incidentId: params[0], ...body });
     if (input.content.length > MAX_EVIDENCE_CHARS) throw new HttpError(400, "VALIDATION", `Máximo ${MAX_EVIDENCE_CHARS} caracteres.`);
     const r = analyzeEvidence(input.kind, input.content);
+    const contentSha256 = sha256(input.content);
     const redacted = redact(input.content, 8000);
-    const saved = await store.addIncidentEvidence(params[0], { kind: input.kind, description: input.description, redactedContent: redacted, iocs: r.iocs }, s.user.username);
+    const saved = await store.addIncidentEvidence(params[0], { kind: input.kind, description: input.description, redactedContent: redacted, iocs: r.iocs, patterns: r.patterns, contentSha256 }, s.user.username);
     if (saved === null) throw new HttpError(404, "NOT_FOUND", "El incidente no existe.");
     if (saved === "CLOSED") throw new HttpError(400, "INCIDENT_CLOSED", "Este incidente ya está cerrado.");
     const suggestedTypes = suggestIncidentTypes(input.kind, r.patterns);
-    return { evidenceId: saved.id, facts: r.facts, patterns: r.patterns, iocs: r.iocs,
+    return { evidenceId: saved.id, contentSha256, facts: r.facts, patterns: r.patterns, iocs: r.iocs,
       suggestedTypes: suggestedTypes.map((s2) => ({ ...s2, guidance: TYPE_GUIDANCE[s2.type] })) };
   });
 
@@ -454,8 +480,8 @@ export function createApi(ctx: ApiCtx) {
   route("POST", "/api/incidents/:id/contain", CAN.incidentWork, async ({ s, params, body }) => {
     const input = IncidentContainIn.parse({ incidentId: params[0], ...body });
     await mustFindIncident(params[0]);
-    const rules = containmentRules(input.ips, input.domains, input.targets);
-    await store.audit({ ...who(s), action: "incident:contain_plan", assessmentId: params[0], payload: { ips: input.ips.length, domains: input.domains.length, targets: input.targets } });
+    const rules = containmentRules(input.ips, input.domains, input.targets, { emails: input.emails, phones: input.phones });
+    await store.audit({ ...who(s), action: "incident:contain_plan", assessmentId: params[0], payload: { ips: input.ips.length, domains: input.domains.length, emails: input.emails.length, phones: input.phones.length, targets: input.targets } });
     return { rules };
   });
   route("GET", "/api/incidents/:id/report", ALL, async ({ params, query, res }) => {
@@ -463,14 +489,14 @@ export function createApi(ctx: ApiCtx) {
     const aiHistory = await store.listAiMessages("incident", params[0]);
     const q = query.get("format");
     if (q === "pdf") {
-      const text = buildIncidentReport(r.incident, r.evidence, "markdown", aiHistory);
+      const text = buildIncidentReport(r.incident, r.evidence, "markdown", aiHistory, r.actions);
       const pdf = await markdownToPdf(`Incidente: ${r.incident.organization}`, text, { subtitle: `Generado ${new Date().toLocaleString("es-CO")}` });
       res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="incidente-${params[0].slice(0, 8)}.pdf"`, "Cache-Control": "no-store" });
       res.end(pdf);
       return null;
     }
     const format = q === "json" ? "json" : "markdown";
-    return { text: buildIncidentReport(r.incident, r.evidence, format, aiHistory), format };
+    return { text: buildIncidentReport(r.incident, r.evidence, format, aiHistory, r.actions), format };
   });
 
   /* ---------- Módulo de IA (API propia, dentro de la plataforma) ----------
