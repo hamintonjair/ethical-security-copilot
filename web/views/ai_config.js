@@ -14,7 +14,20 @@ const DEFAULT_BASE = {
 
 const SEVERITIES = [["info", "Info o más (todo)"], ["low", "Baja o más"], ["medium", "Media o más"], ["high", "Alta o crítica"], ["critical", "Solo crítica"]];
 
-function alertsPanel(ctx, acfg) {
+function alertsPanel(ctx, acfg, orgs = []) {
+  const isGlobal = !ctx.me.user.organization;
+  let currentOrg = ctx.me.user.organization ?? "";
+  const orgSel = isGlobal
+    ? h("select", { onchange: async (e) => {
+        currentOrg = e.target.value;
+        const q = currentOrg ? `?organization=${encodeURIComponent(currentOrg)}` : "";
+        acfg = await api("GET", `/api/alerts/config${q}`);
+        syncUi();
+      } },
+        h("option", { value: "", selected: !currentOrg }, "Global (por defecto)"),
+        ...orgs.map((o) => h("option", { value: o, selected: currentOrg === o }, o)))
+    : h("strong", {}, currentOrg);
+
   const enabled = h("input", { type: "checkbox", checked: acfg.enabled });
   const webhookUrl = h("input", { type: "text", name: "webhook-url", autocomplete: "url", value: acfg.webhookUrl ?? "", placeholder: "https://tu-servidor.ejemplo/webhooks/esc" });
   const minSeverity = h("select", {}, SEVERITIES.map(([v, l]) => h("option", { value: v, selected: v === acfg.minSeverity }, l)));
@@ -36,26 +49,36 @@ function alertsPanel(ctx, acfg) {
   enabled.addEventListener("change", toggleFields);
   toggleFields();
 
+  const syncUi = () => {
+    enabled.checked = acfg.enabled;
+    webhookUrl.value = acfg.webhookUrl ?? "";
+    minSeverity.value = acfg.minSeverity ?? "high";
+    notifyIncident.checked = acfg.notifyIncidentOpen;
+    secret.value = ""; clearSecret.checked = false;
+    secret.placeholder = acfg.hasSecret ? `Guardado (termina en …${acfg.secretLast4})` : "Opcional: para firmar el cuerpo (HMAC-SHA256)";
+    clearSecretField.hidden = !acfg.hasSecret;
+    status.textContent = acfg.updatedAt ? `Última actualización: ${fmtDate(acfg.updatedAt)} por ${acfg.updatedBy}.` : "Aún no configuradas.";
+    toggleFields();
+  };
+
   const save = async () => {
     err.hidden = true;
     try {
-      const body = { enabled: enabled.checked, webhookUrl: webhookUrl.value.trim() || undefined, minSeverity: minSeverity.value, notifyIncidentOpen: notifyIncident.checked, secret: secret.value.trim() || undefined, clearSecret: clearSecret.checked || undefined };
+      const body = { organization: currentOrg || undefined, enabled: enabled.checked, webhookUrl: webhookUrl.value.trim() || undefined, minSeverity: minSeverity.value, notifyIncidentOpen: notifyIncident.checked, secret: secret.value.trim() || undefined, clearSecret: clearSecret.checked || undefined };
       acfg = await api("POST", "/api/alerts/config", body);
-      secret.value = ""; clearSecret.checked = false;
-      secret.placeholder = acfg.hasSecret ? `Guardado (termina en …${acfg.secretLast4})` : "Opcional: para firmar el cuerpo (HMAC-SHA256)";
-      clearSecretField.hidden = !acfg.hasSecret;
-      status.textContent = `Última actualización: ${fmtDate(acfg.updatedAt)} por ${acfg.updatedBy}.`;
+      syncUi();
       toast("Configuración de alertas guardada.");
     } catch (e) { err.textContent = e.issues?.length ? e.issues.map((i) => i.message).join(" ") : e.message; err.hidden = false; }
   };
   const test = async () => {
     testOut.textContent = "Enviando…"; testOut.className = "muted";
-    try { await api("POST", "/api/alerts/test", {}); testOut.textContent = "✓ Enviada. Revisa el registro de auditoría o tu endpoint."; testOut.className = ""; }
+    try { await api("POST", "/api/alerts/test", { organization: currentOrg || undefined }); testOut.textContent = "✓ Enviada. Revisa el registro de auditoría o tu endpoint."; testOut.className = ""; }
     catch (e) { testOut.textContent = `✗ ${e.message}`; testOut.className = "err"; }
   };
 
   return panel("Alertas por webhook", h("div", { class: "body stack" },
-    h("p", { class: "muted" }, "Avisa a un endpoint propio (o a un servicio como n8n, Slack-webhook o similar) cuando aparezca un hallazgo de severidad alta o se abra un incidente. Es solo una notificación: la plataforma nunca actúa sola a partir de ella."),
+    h("p", { class: "muted" }, "Avisa a un endpoint propio (o a Slack, Discord o n8n) cuando aparezca un hallazgo alto o se abra un incidente. Si un cliente tiene webhook propio, reemplaza al global para ese cliente."),
+    h("div", { class: "field" }, h("label", {}, "Alcance: ", orgSel)),
     h("div", { class: "field" }, h("label", {}, enabled, " Activar las alertas")),
     fieldsBox,
     status, err,
@@ -212,7 +235,9 @@ curl -sS -X POST "$ESC_URL" -H "Content-Type: application/json" -H "X-ESC-Timest
     events));
 }
 
-function cloudflarePanel(initial) {
+function cloudflarePanel(ctx, initial, orgs = []) {
+  const isGlobal = !ctx.me.user.organization;
+  let currentOrg = ctx.me.user.organization ?? "";
   let cf = initial;
   const enabled = h("input", { type: "checkbox", checked: cf.enabled });
   const zoneId = h("input", { type: "text", value: cf.zoneId ?? "", placeholder: "Ej. 023e105f4ecef8ad9ca31a8372d0c353", autocomplete: "off" });
@@ -229,18 +254,40 @@ function cloudflarePanel(initial) {
   enabled.addEventListener("change", toggleFields);
   toggleFields();
 
+  const rulesBox = h("div", { class: "stack" });
+  const syncCf = () => {
+    enabled.checked = cf.enabled;
+    zoneId.value = cf.zoneId ?? "";
+    verifiedZoneName = cf.zoneName ?? "";
+    apiToken.value = "";
+    apiToken.placeholder = cf.hasToken ? `Guardado (termina en …${cf.tokenLast4})` : "API Token con permiso Zone:Firewall Services:Edit";
+    status.textContent = cf.hasToken ? `Token guardado (…${cf.tokenLast4})${cf.zoneName ? ` · Zona: ${cf.zoneName}` : ""}.` : "Sin token guardado todavía.";
+    rulesBox.replaceChildren();
+    toggleFields();
+  };
+
+  const orgSel = isGlobal
+    ? h("select", { onchange: async (e) => {
+        currentOrg = e.target.value;
+        const q = currentOrg ? `?organization=${encodeURIComponent(currentOrg)}` : "";
+        cf = await api("GET", `/api/cloudflare/config${q}`);
+        syncCf();
+      } },
+        h("option", { value: "", selected: !currentOrg }, "Global (por defecto)"),
+        ...orgs.map((o) => h("option", { value: o, selected: currentOrg === o }, o)))
+    : h("strong", {}, currentOrg);
+
   const save = async () => {
     err.hidden = true;
     try {
       cf = await api("POST", "/api/cloudflare/config", {
+        organization: currentOrg || undefined,
         enabled: enabled.checked,
         zoneId: zoneId.value.trim(),
         zoneName: verifiedZoneName || undefined,
         apiToken: apiToken.value.trim() || undefined,
       });
-      apiToken.value = "";
-      apiToken.placeholder = cf.hasToken ? `Guardado (termina en …${cf.tokenLast4})` : "API Token";
-      status.textContent = cf.hasToken ? `Token guardado (…${cf.tokenLast4})${cf.zoneName ? ` · Zona: ${cf.zoneName}` : ""}.` : "Sin token guardado todavía.";
+      syncCf();
       toast("Configuración de Cloudflare WAF guardada.");
     } catch (e) { err.textContent = e.issues?.map((i) => i.message).join(" ") || e.message; err.hidden = false; }
   };
@@ -248,18 +295,18 @@ function cloudflarePanel(initial) {
   const test = async () => {
     testOut.textContent = "Verificando zona en Cloudflare…"; testOut.className = "muted";
     try {
-      const r = await api("POST", "/api/cloudflare/test", { zoneId: zoneId.value.trim(), apiToken: apiToken.value.trim() || undefined });
+      const r = await api("POST", "/api/cloudflare/test", { organization: currentOrg || undefined, zoneId: zoneId.value.trim(), apiToken: apiToken.value.trim() || undefined });
       if (r.ok && r.zoneName) verifiedZoneName = r.zoneName;
       testOut.textContent = r.ok ? `✓ ${r.message}` : `✗ ${r.message}`;
       testOut.className = r.ok ? "" : "err";
     } catch (e) { testOut.textContent = `✗ ${e.issues?.map((i) => i.message).join(" ") || e.message}`; testOut.className = "err"; }
   };
 
-  const rulesBox = h("div", { class: "stack" });
   const loadRules = async () => {
     rulesBox.replaceChildren(h("p", { class: "muted" }, "Consultando reglas activas en Cloudflare…"));
     try {
-      const r = await api("GET", "/api/cloudflare/rules");
+      const q = currentOrg ? `?organization=${encodeURIComponent(currentOrg)}` : "";
+      const r = await api("GET", `/api/cloudflare/rules${q}`);
       if (!r.rules.length) {
         rulesBox.replaceChildren(h("p", { class: "muted" }, `Sin reglas de bloqueo activo en ${r.zoneName}.`));
         return;
@@ -277,7 +324,7 @@ function cloudflarePanel(initial) {
                 class: "btn small danger",
                 onclick: async () => {
                   if (!(await confirmDialog({ title: `Desbloquear ${rule.value} en Cloudflare`, danger: true, confirm: "Desbloquear IP", body: h("p", { class: "muted" }, "Se eliminará esta regla de bloqueo de tu zona de Cloudflare.") }))) return;
-                  try { await api("POST", `/api/cloudflare/rules/${rule.id}/delete`, { value: rule.value }); toast(`${rule.value} desbloqueada.`); loadRules(); }
+                  try { await api("POST", `/api/cloudflare/rules/${rule.id}/delete`, { organization: currentOrg || undefined, value: rule.value }); toast(`${rule.value} desbloqueada.`); loadRules(); }
                   catch (e) { toast(e.message, true); }
                 },
               }, "Desbloquear"))
@@ -290,6 +337,7 @@ function cloudflarePanel(initial) {
 
   return panel("Bloqueo directo en Cloudflare WAF (con aprobación humana)", h("div", { class: "body stack" },
     h("p", { class: "muted" }, "Permite que un autorizador u operador bloquee IPs atacantes en Cloudflare con 1 clic desde un incidente, siempre tras confirmación explícita. La IA nunca puede ejecutar este bloqueo por su cuenta."),
+    h("div", { class: "field" }, h("label", {}, "Alcance: ", orgSel)),
     h("div", { class: "field" }, h("label", {}, enabled, " Activar bloqueo directo en Cloudflare WAF")),
     fieldsBox,
     status, err,
@@ -303,8 +351,29 @@ function cloudflarePanel(initial) {
 }
 
 export async function aiConfigView(ctx) {
-  let cfg, acfg, cfcfg, integrations;
-  try { [cfg, acfg, cfcfg, integrations] = await Promise.all([api("GET", "/api/ai/config"), api("GET", "/api/alerts/config"), api("GET", "/api/cloudflare/config"), api("GET", "/api/integrations")]); } catch (e) { return { crumb: "Configuración", node: errorBox(e) }; }
+  const isGlobal = !ctx.me.user.organization;
+  if (!isGlobal) {
+    let acfg, cfcfg;
+    try { [acfg, cfcfg] = await Promise.all([api("GET", "/api/alerts/config"), api("GET", "/api/cloudflare/config")]); }
+    catch (e) { return { crumb: "Configuración", node: errorBox(e) }; }
+    return { crumb: "Configuración", title: "Configuración", node: h("div", { class: "stack" },
+      h("div", { class: "page-head" }, h("div", {}, h("h1", {}, `Configuración de ${ctx.me.user.organization}`),
+        h("p", {}, "Configura el webhook de alertas y la zona de Cloudflare WAF exclusivos de tu organización."))),
+      alertsPanel(ctx, acfg), cloudflarePanel(ctx, cfcfg)) };
+  }
+
+  let cfg, acfg, cfcfg, integrations, orgs = [];
+  try {
+    const [c, a, cf, ints, exec] = await Promise.all([
+      api("GET", "/api/ai/config"),
+      api("GET", "/api/alerts/config"),
+      api("GET", "/api/cloudflare/config"),
+      api("GET", "/api/integrations"),
+      api("GET", "/api/reports/executive?days=30").catch(() => null),
+    ]);
+    cfg = c; acfg = a; cfcfg = cf; integrations = ints;
+    orgs = exec?.availableOrganizations ?? [];
+  } catch (e) { return { crumb: "Configuración", node: errorBox(e) }; }
 
   const enabled = h("input", { type: "checkbox", checked: cfg.enabled });
   const provider = h("select", {}, PROVIDERS.map(([v, l]) => h("option", { value: v, selected: v === cfg.provider }, l)));
@@ -399,6 +468,6 @@ export async function aiConfigView(ctx) {
       status, err,
       h("div", { class: "row" }, h("button", { class: "btn primary", onclick: save }, "Guardar"), h("button", { class: "btn", type: "button", onclick: test }, "Probar conexión")),
       testOut)),
-    alertsPanel(ctx, acfg), cloudflarePanel(cfcfg), integrationsPanel(integrations)) };
+    alertsPanel(ctx, acfg, orgs), cloudflarePanel(ctx, cfcfg, orgs), integrationsPanel(integrations)) };
 }
 

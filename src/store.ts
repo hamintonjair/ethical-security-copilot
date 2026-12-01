@@ -97,7 +97,7 @@ export class Store {
       `insert into public.incidents (id, organization, contact_name, contact_email, summary, affected_assets, types, containment_targets, severity, source, created_by, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [id, input.organization, input.contactName, input.contactEmail, input.summary, JSON.stringify(input.affectedAssets), types, containmentTargets, severity, source, createdBy, createdAt]);
     await this.audit({ actor: createdBy, role: source === "correlation" ? "agent" : "authorizer", action: source === "correlation" ? "incident:auto_opened_by_correlation" : "incident:open", assessmentId: id, payload: { organization: input.organization, types, containmentTargets, severity, source } });
-    await sendAlertIfDue(this, { kind: "incident_open", title: `Incidente abierto (${severity}): ${input.organization}`, incidentId: id }, fetchImpl);
+    await sendAlertIfDue(this, { kind: "incident_open", organization: input.organization, title: `Incidente abierto (${severity}): ${input.organization}`, incidentId: id }, fetchImpl);
     return { id, status: "open" as const, createdAt, createdBy, ...input, types, containmentTargets, severity, source };
   }
 
@@ -254,24 +254,41 @@ export class Store {
      Estrictamente informativo: nunca bloquea ni actúa por sí sola. El secreto de firma (si se define)
      se cifra igual que la llave del módulo de IA, con una subllave distinta derivada de la misma llave de firma. */
   private alertsEncKey() { return createHash("sha256").update(Buffer.concat([this.signingKey, Buffer.from("alerts-secret-enc-v1")])).digest(); }
+  private orgKey(org?: string | null): string | null { const t = (org ?? "").trim().toLowerCase(); return t ? t : null; }
 
-  async getAlertsConfig(): Promise<{ enabled: boolean; webhookUrl: string | null; minSeverity: string; notifyIncidentOpen: boolean; hasSecret: boolean; secretLast4: string | null; updatedBy: string | null; updatedAt: string | null }> {
-    const r = (await this.db.query("select * from public.alerts_config where id=1"))[0];
-    return { enabled: r?.enabled === true, webhookUrl: r?.webhook_url ?? null, minSeverity: r?.min_severity ?? "high", notifyIncidentOpen: r?.notify_incident_open !== false, hasSecret: !!r?.secret_enc, secretLast4: r?.secret_last4 ?? null, updatedBy: r?.updated_by ?? null, updatedAt: r?.updated_at ? iso(r.updated_at) : null };
+  async getAlertsConfig(organization?: string | null): Promise<{ organization: string | null; enabled: boolean; webhookUrl: string | null; minSeverity: string; notifyIncidentOpen: boolean; hasSecret: boolean; secretLast4: string | null; updatedBy: string | null; updatedAt: string | null }> {
+    const key = this.orgKey(organization);
+    const r = key
+      ? (await this.db.query("select * from public.org_alerts_config where org_key=$1", [key]))[0]
+      : (await this.db.query("select * from public.alerts_config where id=1"))[0];
+    return { organization: key ? (r?.organization ?? organization!.trim()) : null, enabled: r?.enabled === true, webhookUrl: r?.webhook_url ?? null, minSeverity: r?.min_severity ?? "high", notifyIncidentOpen: r?.notify_incident_open !== false, hasSecret: !!r?.secret_enc, secretLast4: r?.secret_last4 ?? null, updatedBy: r?.updated_by ?? null, updatedAt: r?.updated_at ? iso(r.updated_at) : null };
   }
 
   /** Solo para uso interno del servidor (envío de alertas); nunca se expone por la API ni por MCP. */
-  async getAlertsSecret(): Promise<{ webhookUrl: string; minSeverity: "info" | "low" | "medium" | "high" | "critical"; notifyIncidentOpen: boolean; secret: string | null } | null> {
-    const r = (await this.db.query("select * from public.alerts_config where id=1"))[0];
+  async getAlertsSecret(organization?: string | null, allowGlobalFallback = true): Promise<{ webhookUrl: string; minSeverity: "info" | "low" | "medium" | "high" | "critical"; notifyIncidentOpen: boolean; secret: string | null } | null> {
+    const key = this.orgKey(organization);
+    let r = key ? (await this.db.query("select * from public.org_alerts_config where org_key=$1", [key]))[0] : undefined;
+    if (!r && (!key || allowGlobalFallback)) r = (await this.db.query("select * from public.alerts_config where id=1"))[0];
     if (!r?.enabled || !r?.webhook_url) return null;
     let secret: string | null = null;
     if (r.secret_enc) { try { secret = decryptSecret(r.secret_enc, this.alertsEncKey()); } catch { secret = null; } } // llave cifrada ilegible => se trata como "sin firmar"
     return { webhookUrl: r.webhook_url, minSeverity: r.min_severity ?? "high", notifyIncidentOpen: r.notify_incident_open !== false, secret };
   }
 
-  async setAlertsConfig(input: { enabled: boolean; webhookUrl?: string; minSeverity: string; notifyIncidentOpen: boolean; secret?: string; clearSecret?: boolean }, actor: string): Promise<void> {
+  async setAlertsConfig(input: { enabled: boolean; webhookUrl?: string; minSeverity: string; notifyIncidentOpen: boolean; secret?: string; clearSecret?: boolean }, actor: string, organization?: string | null): Promise<void> {
     const webhookUrl = input.webhookUrl ?? null;
-    if (input.secret) {
+    const key = this.orgKey(organization);
+    if (key) {
+      const prev = (await this.db.query("select secret_enc, secret_last4 from public.org_alerts_config where org_key=$1", [key]))[0];
+      const secretEnc = input.secret ? encryptSecret(input.secret, this.alertsEncKey()) : input.clearSecret ? null : (prev?.secret_enc ?? null);
+      const secretLast4 = input.secret ? input.secret.slice(-4) : input.clearSecret ? null : (prev?.secret_last4 ?? null);
+      await this.db.query(
+        `insert into public.org_alerts_config (org_key, organization, enabled, webhook_url, min_severity, notify_incident_open, secret_enc, secret_last4, updated_by, updated_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,now())
+         on conflict (org_key) do update set organization=$2, enabled=$3, webhook_url=$4, min_severity=$5, notify_incident_open=$6, secret_enc=$7, secret_last4=$8, updated_by=$9, updated_at=now()`,
+        [key, organization!.trim(), input.enabled, webhookUrl, input.minSeverity, input.notifyIncidentOpen, secretEnc, secretLast4, actor],
+      );
+    } else if (input.secret) {
       const enc = encryptSecret(input.secret, this.alertsEncKey());
       await this.db.query("update public.alerts_config set enabled=$1, webhook_url=$2, min_severity=$3, notify_incident_open=$4, secret_enc=$5, secret_last4=$6, updated_by=$7, updated_at=now() where id=1",
         [input.enabled, webhookUrl, input.minSeverity, input.notifyIncidentOpen, enc, input.secret.slice(-4), actor]);
@@ -282,7 +299,7 @@ export class Store {
       await this.db.query("update public.alerts_config set enabled=$1, webhook_url=$2, min_severity=$3, notify_incident_open=$4, updated_by=$5, updated_at=now() where id=1",
         [input.enabled, webhookUrl, input.minSeverity, input.notifyIncidentOpen, actor]);
     }
-    await this.audit({ actor, role: "authorizer", action: "alerts:config_updated", payload: { enabled: input.enabled, minSeverity: input.minSeverity, notifyIncidentOpen: input.notifyIncidentOpen, secretChanged: !!input.secret, secretCleared: !!input.clearSecret } });
+    await this.audit({ actor, role: "authorizer", action: "alerts:config_updated", payload: { organization: key ? organization!.trim() : null, enabled: input.enabled, minSeverity: input.minSeverity, notifyIncidentOpen: input.notifyIncidentOpen, secretChanged: !!input.secret, secretCleared: !!input.clearSecret } });
   }
 
   /* ---------- Integraciones entrantes (telemetría defensiva) ---------- */
@@ -575,9 +592,13 @@ export class Store {
   /* ---------- Configuración de Cloudflare WAF (bloqueo directo con aprobación humana) ---------- */
   private cfEncKey() { return createHash("sha256").update(Buffer.concat([this.signingKey, Buffer.from("cf-token-enc-v1")])).digest(); }
 
-  async getCloudflareConfig(): Promise<{ enabled: boolean; zoneId: string; zoneName: string; hasToken: boolean; tokenLast4: string | null; updatedBy: string | null; updatedAt: string | null }> {
-    const r = (await this.db.query("select * from public.cloudflare_config where id=1"))[0];
+  async getCloudflareConfig(organization?: string | null): Promise<{ organization: string | null; enabled: boolean; zoneId: string; zoneName: string; hasToken: boolean; tokenLast4: string | null; updatedBy: string | null; updatedAt: string | null }> {
+    const key = this.orgKey(organization);
+    const r = key
+      ? (await this.db.query("select * from public.org_cloudflare_config where org_key=$1", [key]))[0]
+      : (await this.db.query("select * from public.cloudflare_config where id=1"))[0];
     return {
+      organization: key ? (r?.organization ?? organization!.trim()) : null,
       enabled: r?.enabled === true,
       zoneId: r?.zone_id ?? "",
       zoneName: r?.zone_name ?? "",
@@ -588,24 +609,39 @@ export class Store {
     };
   }
 
-  async getCloudflareSecret(): Promise<{ enabled: boolean; zoneId: string; zoneName: string; apiToken: string } | null> {
-    const r = (await this.db.query("select * from public.cloudflare_config where id=1"))[0];
+  async getCloudflareSecret(organization?: string | null, allowGlobalFallback = true): Promise<{ enabled: boolean; zoneId: string; zoneName: string; apiToken: string } | null> {
+    const key = this.orgKey(organization);
+    let r = key ? (await this.db.query("select * from public.org_cloudflare_config where org_key=$1", [key]))[0] : undefined;
+    if (!r && (!key || allowGlobalFallback)) r = (await this.db.query("select * from public.cloudflare_config where id=1"))[0];
     if (!r?.enabled || !r?.zone_id || !r?.token_enc) return null;
     try { return { enabled: true, zoneId: r.zone_id, zoneName: r.zone_name ?? "", apiToken: decryptSecret(r.token_enc, this.cfEncKey()) }; }
     catch { return null; }
   }
 
-  async setCloudflareConfig(input: { enabled: boolean; zoneId: string; zoneName?: string; apiToken?: string }, actor: string): Promise<void> {
-    const prev = (await this.db.query("select token_enc, token_last4, zone_name from public.cloudflare_config where id=1"))[0];
-    const tokenEnc = input.apiToken ? encryptSecret(input.apiToken, this.cfEncKey()) : (prev?.token_enc ?? null);
-    const tokenLast4 = input.apiToken ? input.apiToken.slice(-4) : (prev?.token_last4 ?? null);
-    const zoneName = input.zoneName !== undefined ? input.zoneName : (prev?.zone_name ?? "");
-    await this.db.query(
-      `insert into public.cloudflare_config (id, enabled, zone_id, zone_name, token_enc, token_last4, updated_by, updated_at) values (1,$1,$2,$3,$4,$5,$6,now())
-       on conflict (id) do update set enabled=$1, zone_id=$2, zone_name=$3, token_enc=$4, token_last4=$5, updated_by=$6, updated_at=now()`,
-      [input.enabled, input.zoneId, zoneName, tokenEnc, tokenLast4, actor],
-    );
-    await this.audit({ actor, role: "authorizer", action: "cloudflare:config_updated", payload: { enabled: input.enabled, zoneId: input.zoneId, tokenChanged: !!input.apiToken } });
+  async setCloudflareConfig(input: { enabled: boolean; zoneId: string; zoneName?: string; apiToken?: string }, actor: string, organization?: string | null): Promise<void> {
+    const key = this.orgKey(organization);
+    if (key) {
+      const prev = (await this.db.query("select token_enc, token_last4, zone_name from public.org_cloudflare_config where org_key=$1", [key]))[0];
+      const tokenEnc = input.apiToken ? encryptSecret(input.apiToken, this.cfEncKey()) : (prev?.token_enc ?? null);
+      const tokenLast4 = input.apiToken ? input.apiToken.slice(-4) : (prev?.token_last4 ?? null);
+      const zoneName = input.zoneName !== undefined ? input.zoneName : (prev?.zone_name ?? "");
+      await this.db.query(
+        `insert into public.org_cloudflare_config (org_key, organization, enabled, zone_id, zone_name, token_enc, token_last4, updated_by, updated_at) values ($1,$2,$3,$4,$5,$6,$7,$8,now())
+         on conflict (org_key) do update set organization=$2, enabled=$3, zone_id=$4, zone_name=$5, token_enc=$6, token_last4=$7, updated_by=$8, updated_at=now()`,
+        [key, organization!.trim(), input.enabled, input.zoneId, zoneName, tokenEnc, tokenLast4, actor],
+      );
+    } else {
+      const prev = (await this.db.query("select token_enc, token_last4, zone_name from public.cloudflare_config where id=1"))[0];
+      const tokenEnc = input.apiToken ? encryptSecret(input.apiToken, this.cfEncKey()) : (prev?.token_enc ?? null);
+      const tokenLast4 = input.apiToken ? input.apiToken.slice(-4) : (prev?.token_last4 ?? null);
+      const zoneName = input.zoneName !== undefined ? input.zoneName : (prev?.zone_name ?? "");
+      await this.db.query(
+        `insert into public.cloudflare_config (id, enabled, zone_id, zone_name, token_enc, token_last4, updated_by, updated_at) values (1,$1,$2,$3,$4,$5,$6,now())
+         on conflict (id) do update set enabled=$1, zone_id=$2, zone_name=$3, token_enc=$4, token_last4=$5, updated_by=$6, updated_at=now()`,
+        [input.enabled, input.zoneId, zoneName, tokenEnc, tokenLast4, actor],
+      );
+    }
+    await this.audit({ actor, role: "authorizer", action: "cloudflare:config_updated", payload: { organization: key ? organization!.trim() : null, enabled: input.enabled, zoneId: input.zoneId, tokenChanged: !!input.apiToken } });
   }
 
   /* ---------- Auditorías de Postura Preventiva ---------- */

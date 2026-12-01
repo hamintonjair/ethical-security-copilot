@@ -139,7 +139,7 @@ export function createApi(ctx: ApiCtx) {
   };
 
   /* ---------- Cuenta ---------- */
-  route("GET", "/api/me", ALL, async ({ s }) => ({ user: s.user, csrf: s.csrf, killSwitch: await store.killSwitchInfo(), aiEnabled: (await store.getAiConfig()).enabled, cloudflareEnabled: (await store.getCloudflareConfig()).enabled }));
+  route("GET", "/api/me", ALL, async ({ s }) => ({ user: s.user, csrf: s.csrf, killSwitch: await store.killSwitchInfo(), aiEnabled: (await store.getAiConfig()).enabled, cloudflareEnabled: (await store.getCloudflareConfig(isGlobal(s) ? null : s.user.organization)).enabled }));
   route("POST", "/api/logout", ALL, async ({ s, req, res }) => { await auth.logout(s.id); await store.audit({ ...who(s), action: "auth:logout" }); res.setHeader("Set-Cookie", sessionCookie(req, "", 0)); return { ok: true }; });
   route("POST", "/api/password", ALL, async ({ s, body }) => {
     const r = await auth.changePassword(s.user, String(body.current ?? ""), String(body.next ?? ""), s.id);
@@ -659,66 +659,68 @@ export function createApi(ctx: ApiCtx) {
     return testApiKey(provider ?? "anthropic", apiKey, baseUrl, model);
   });
 
+  const targetOrg = (s: Session, raw?: unknown): string | null =>
+    isGlobal(s) ? (typeof raw === "string" && raw.trim() ? raw.trim() : null) : s.user.organization!;
+
   /* ---------- Alertas salientes (webhook) ----------
-     Estrictamente informativo: solo un authorizer la configura; la plataforma nunca actúa sola a
-     partir de una alerta, solo avisa. El secreto de firma (si se define) se guarda cifrado. */
-  route("GET", "/api/alerts/config", CAN.alertsConfig, async ({ s }) => { mustGlobal(s); return store.getAlertsConfig(); });
+     Estrictamente informativo: solo un authorizer la configura (global o para su organización); la plataforma
+     nunca actúa sola a partir de una alerta, solo avisa. El secreto de firma se guarda cifrado. */
+  route("GET", "/api/alerts/config", CAN.alertsConfig, async ({ s, query }) => store.getAlertsConfig(targetOrg(s, query.get("organization"))));
   route("POST", "/api/alerts/config", CAN.alertsConfig, async ({ s, body }) => {
-    mustGlobal(s);
+    const org = targetOrg(s, body.organization);
     const input = AlertsConfigIn.parse(body);
-    await store.setAlertsConfig(input, s.user.username);
-    return store.getAlertsConfig();
+    await store.setAlertsConfig(input, s.user.username, org);
+    return store.getAlertsConfig(org);
   });
-  route("POST", "/api/alerts/test", CAN.alertsConfig, async ({ s }) => {
-    mustGlobal(s);
-    const cfg = await store.getAlertsConfig();
+  route("POST", "/api/alerts/test", CAN.alertsConfig, async ({ s, body }) => {
+    const org = targetOrg(s, body.organization);
+    const cfg = await store.getAlertsConfig(org);
     if (!cfg.enabled || !cfg.webhookUrl) throw new HttpError(400, "ALERTS_NOT_CONFIGURED", "Activa las alertas y guarda una URL de webhook antes de probar.");
-    await sendAlertIfDue(store, { kind: "test", title: "Alerta de prueba desde Ethical Security Copilot" });
+    await sendAlertIfDue(store, { kind: "test", organization: org, title: `Alerta de prueba desde Ethical Security Copilot${org ? ` (${org})` : ""}` });
     return { ok: true };
   });
 
   /* ---------- Cloudflare WAF (bloqueo directo con confirmación humana explícita) ---------- */
-  route("GET", "/api/cloudflare/config", CAN.aiConfig, async ({ s }) => { mustGlobal(s); return store.getCloudflareConfig(); });
+  route("GET", "/api/cloudflare/config", CAN.aiConfig, async ({ s, query }) => store.getCloudflareConfig(targetOrg(s, query.get("organization"))));
   route("POST", "/api/cloudflare/config", CAN.aiConfig, async ({ s, body }) => {
-    mustGlobal(s);
+    const org = targetOrg(s, body.organization);
     const input = CloudflareConfigIn.parse(body);
-    await store.setCloudflareConfig(input, s.user.username);
-    return store.getCloudflareConfig();
+    await store.setCloudflareConfig(input, s.user.username, org);
+    return store.getCloudflareConfig(org);
   });
   route("POST", "/api/cloudflare/test", CAN.aiConfig, async ({ s, body }) => {
-    mustGlobal(s);
+    const org = targetOrg(s, body.organization);
     const input = CloudflareTestIn.parse(body);
     let apiToken = input.apiToken;
     if (!apiToken) {
-      const saved = await store.getCloudflareSecret();
+      const saved = await store.getCloudflareSecret(org, false);
       if (!saved) throw new HttpError(400, "NO_TOKEN", "Guarda un API Token de Cloudflare o pégalo para probar la conexión.");
       apiToken = saved.apiToken;
     }
     return testCloudflareZone({ apiToken, zoneId: input.zoneId });
   });
-  route("GET", "/api/cloudflare/rules", CAN.aiConfig, async ({ s }) => {
-    mustGlobal(s);
-    const cf = await store.getCloudflareSecret();
+  route("GET", "/api/cloudflare/rules", CAN.aiConfig, async ({ s, query }) => {
+    const org = targetOrg(s, query.get("organization"));
+    const cf = await store.getCloudflareSecret(org, false);
     if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF primero.");
     const r = await listCloudflareBlockRules({ apiToken: cf.apiToken, zoneId: cf.zoneId });
     if (!r.ok) throw new HttpError(400, "CLOUDFLARE_ERROR", r.error || "No se pudieron consultar las reglas.");
     return { zoneName: cf.zoneName || cf.zoneId, rules: r.rules };
   });
   route("POST", "/api/cloudflare/rules/:ruleId/delete", CAN.aiConfig, async ({ s, params, body }) => {
-    mustGlobal(s);
-    const cf = await store.getCloudflareSecret();
+    const org = targetOrg(s, body.organization);
+    const cf = await store.getCloudflareSecret(org, false);
     if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF primero.");
     const r = await deleteCloudflareRule({ apiToken: cf.apiToken, zoneId: cf.zoneId, ruleId: params[0] });
     if (!r.ok) throw new HttpError(400, "CLOUDFLARE_ERROR", r.error || "No se pudo eliminar la regla.");
-    await store.audit({ ...who(s), action: "cloudflare:ip_unblocked", payload: { zoneId: cf.zoneId, ruleId: params[0], value: String(body?.value ?? "") } });
+    await store.audit({ ...who(s), action: "cloudflare:ip_unblocked", payload: { organization: org, zoneId: cf.zoneId, ruleId: params[0], value: String(body?.value ?? "") } });
     return { ok: true };
   });
   route("POST", "/api/incidents/:id/cloudflare-block", CAN.openIncident, async ({ s, params, body }) => {
-    mustGlobal(s);
     const input = CloudflareBlockIn.parse(body);
     const rec = await mustFindIncident(params[0], s);
     if (rec.incident.status === "closed") throw new HttpError(400, "INCIDENT_CLOSED", "No se pueden aplicar bloqueos sobre un incidente cerrado.");
-    const cf = await store.getCloudflareSecret();
+    const cf = await store.getCloudflareSecret(isGlobal(s) ? rec.incident.organization : s.user.organization!, isGlobal(s));
     if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF en Configuración antes de aplicar bloqueos.");
     const note = `ESC Incidente ${rec.incident.organization} (${params[0].slice(0, 8)}) — aprobado por ${s.user.username}`;
     const results = await blockIpsInCloudflare({ apiToken: cf.apiToken, zoneId: cf.zoneId, ips: input.ips, note });

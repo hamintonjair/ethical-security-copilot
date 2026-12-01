@@ -14,7 +14,7 @@ import { aiConfigView } from "./views/ai_config.js";
 const root = document.getElementById("root");
 const ctx = { me: null, kill: null };
 const PERM = { kill: ["authorizer", "operator"], release: ["authorizer"], audit: ["authorizer", "operator", "auditor"], users: ["authorizer"], createAssessment: ["authorizer"], advance: ["authorizer"], decidePlan: ["authorizer", "operator"], findings: ["authorizer", "operator", "analyst"], finalize: ["authorizer", "operator", "analyst"], openIncident: ["authorizer", "operator"], incidentWork: ["authorizer", "operator", "analyst"], aiConfig: ["authorizer"] };
-ctx.can = (a) => !!ctx.me && PERM[a].includes(ctx.me.user.role) && (!["aiConfig", "kill", "release"].includes(a) || !ctx.me.user.organization);
+ctx.can = (a) => !!ctx.me && PERM[a].includes(ctx.me.user.role) && (!["kill", "release"].includes(a) || !ctx.me.user.organization);
 ctx.go = (hash) => { if (location.hash === hash) renderRoute(); else location.hash = hash; };
 ctx.refreshKill = async () => { const r = await api("GET", "/api/me"); ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; ctx.cloudflareEnabled = r.cloudflareEnabled; paintKill(); };
 

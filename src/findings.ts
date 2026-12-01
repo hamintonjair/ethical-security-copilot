@@ -32,6 +32,6 @@ export async function createFinding(store: Store, input: Input, actor: string, r
   };
   const id = await store.addFinding(input.assessmentId, clean);
   await store.audit({ actor, role, action: "finding_create", assessmentId: input.assessmentId, payload: { id, severity: input.severity, asset: clean.asset } });
-  await sendAlertIfDue(store, { kind: "finding", severity: input.severity, title: clean.title, asset: clean.asset, assessmentId: input.assessmentId, findingId: id }, fetchImpl);
+  await sendAlertIfDue(store, { kind: "finding", severity: input.severity, title: clean.title, organization: rec.a.authorizer.organization, asset: clean.asset, assessmentId: input.assessmentId, findingId: id }, fetchImpl);
   return { ok: true, findingId: id };
 }

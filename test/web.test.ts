@@ -476,13 +476,31 @@ test("aislamiento por cliente (organization): cada empresa ve solo lo suyo, su a
   assert.equal((await cliA.call("POST", `/api/users/${uB.json.id}/update`, { disabled: true })).status, 404);
   assert.equal((await cliA.call("POST", `/api/users/${uB.json.id}/reset`, { password: PW })).status, 404);
 
-  // EmpresaA no puede acceder a configuración global ni kill switch global
+  // EmpresaA no puede acceder a configuración global de IA, integraciones ni kill switch global,
+  // pero su autorizador sí puede configurar alertas y Cloudflare propios de EmpresaA (y analista de EmpresaB no puede).
   assert.equal((await cliA.call("GET", "/api/ai/config")).status, 403);
-  assert.equal((await cliA.call("GET", "/api/alerts/config")).status, 403);
-  assert.equal((await cliA.call("GET", "/api/cloudflare/config")).status, 403);
   assert.equal((await cliA.call("GET", "/api/integrations")).status, 403);
   assert.equal((await cliA.call("POST", "/api/audit/verify")).status, 403);
   assert.equal((await cliA.call("POST", "/api/killswitch", { reason: "intento global" })).status, 403);
+
+  const aCfg = await cliA.call("POST", "/api/alerts/config", { enabled: true, webhookUrl: "https://hooks.slack.com/services/T00/B00/XXX", minSeverity: "high", notifyIncidentOpen: true });
+  assert.equal(aCfg.status, 200, JSON.stringify(aCfg.json));
+  assert.equal(aCfg.json.organization, "EmpresaA");
+
+  const cfCfg = await cliA.call("POST", "/api/cloudflare/config", { enabled: true, zoneId: "023e105f4ecef8ad9ca31a8372d0c353", zoneName: "empresaa.test", apiToken: "cf-token-empresa-a-1234" });
+  assert.equal(cfCfg.status, 200, JSON.stringify(cfCfg.json));
+  assert.equal(cfCfg.json.organization, "EmpresaA");
+
+  // Global sigue viendo su propia config vacía/separada y la de EmpresaA aparte
+  const globalCf = await ana.call("GET", "/api/cloudflare/config");
+  assert.equal(globalCf.json.organization, null);
+  assert.equal(globalCf.json.zoneId, "");
+  const anaSeeA = await ana.call("GET", "/api/cloudflare/config?organization=EmpresaA");
+  assert.equal(anaSeeA.json.zoneId, "023e105f4ecef8ad9ca31a8372d0c353");
+
+  // Analista de EmpresaB no puede configurar alertas ni Cloudflare
+  assert.equal((await cliB.call("GET", "/api/alerts/config")).status, 403);
+  assert.equal((await cliB.call("GET", "/api/cloudflare/config")).status, 403);
 });
 
 test("2FA / TOTP: configuración, códigos de respaldo de un solo uso, login MFA_REQUIRED y reset por autorizador", async () => {

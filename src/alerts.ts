@@ -13,6 +13,7 @@ export interface AlertEvent {
   kind: "finding" | "incident_open" | "test";
   severity?: Severity;
   title: string;
+  organization?: string | null;
   asset?: string | null;
   assessmentId?: string | null;
   incidentId?: string | null;
@@ -56,7 +57,7 @@ export function isDue(event: AlertEvent, cfg: { minSeverity: Severity; notifyInc
 /** Envía la alerta si está habilitada y el evento cumple el umbral configurado. Nunca lanza. */
 export async function sendAlertIfDue(store: Store, event: AlertEvent, fetchImpl: FetchFn = fetch): Promise<void> {
   try {
-    const cfg = await store.getAlertsSecret();
+    const cfg = await store.getAlertsSecret(event.organization, event.kind !== "test");
     if (!cfg) return; // deshabilitado, o sin webhook configurado
     if (!isDue(event, cfg)) return;
     const payload = buildPayload(event, cfg.webhookUrl);
