@@ -531,3 +531,31 @@ test("2FA / TOTP: configuración, códigos de respaldo de un solo uso, login MFA
   assert.equal(afterReset.status, 200);
   assert.equal(afterReset.json.user.totpEnabled, false);
 });
+
+test("reporte ejecutivo por cliente: JSON, Markdown, PDF y aislamiento multi-cliente", async () => {
+  const ana = await as("ana"); // global
+  const execGlobal = await ana.call("GET", "/api/reports/executive?days=30&format=markdown");
+  assert.equal(execGlobal.status, 200, JSON.stringify(execGlobal.json));
+  assert.match(execGlobal.json.text, /Reporte Ejecutivo de Seguridad/);
+  assert.ok(execGlobal.json.summary.availableOrganizations.includes("EmpresaA"));
+  assert.ok(execGlobal.json.summary.availableOrganizations.includes("EmpresaB"));
+
+  const execA = await ana.call("GET", "/api/reports/executive?organization=EmpresaA&days=30");
+  assert.equal(execA.status, 200);
+  assert.equal(execA.json.organization, "EmpresaA");
+
+  // Usuario aislado de EmpresaA aunque pida EmpresaB en query recibe solo EmpresaA
+  const cliA = new Client();
+  assert.equal((await cliA.login("cli_a_auth", PW + "-2")).status, 200);
+  const scopedExec = await cliA.call("GET", "/api/reports/executive?organization=EmpresaB&days=30");
+  assert.equal(scopedExec.status, 200);
+  assert.equal(scopedExec.json.organization, "EmpresaA");
+  assert.deepEqual(scopedExec.json.availableOrganizations, ["EmpresaA"]);
+
+  // PDF ejecutivo
+  const pdfRes = await fetch(base + "/api/reports/executive?organization=EmpresaA&days=30&format=pdf", { headers: { Cookie: cliA.cookie } });
+  assert.equal(pdfRes.status, 200);
+  assert.equal(pdfRes.headers.get("content-type"), "application/pdf");
+  const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
+  assert.equal(pdfBuf.subarray(0, 4).toString("utf8"), "%PDF");
+});

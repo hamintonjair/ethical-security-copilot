@@ -25,6 +25,7 @@ import { runIncidentAssistant, runAssessmentAssistant, runIncidentDraftAssistant
 import { sendAlertIfDue } from "../alerts.js";
 import { redact } from "../redact.js";
 import { markdownToPdf } from "../pdf.js";
+import { buildExecutiveSummary, buildExecutiveReportMarkdown } from "../executive_report.js";
 import { Auth, WEB_ROLES, type Session, type WebRole } from "./auth.js";
 
 const COOKIE = "esc_session";
@@ -178,6 +179,26 @@ export function createApi(ctx: ApiCtx) {
       pendingPlans: pending.map(p => ({ ...p, assessmentName: names.get(p.assessmentId) ?? "" })),
       recentAudit: audit.rows, auditTotal: audit.total,
     };
+  });
+
+  route("GET", "/api/reports/executive", CAN.read, async ({ s, query, res }) => {
+    const requestedOrg = query.get("organization")?.trim() || null;
+    const org = isGlobal(s) ? requestedOrg : s.user.organization!;
+    const days = Number(query.get("days") ?? 30) || 30;
+    const summary = await buildExecutiveSummary(store, { organization: org, days });
+    if (!isGlobal(s)) summary.availableOrganizations = [s.user.organization!];
+    const format = query.get("format") ?? "json";
+    if (format === "markdown") return { summary, text: buildExecutiveReportMarkdown(summary), format: "markdown" };
+    if (format === "pdf") {
+      const mdText = buildExecutiveReportMarkdown(summary);
+      const title = summary.organization ? `Reporte Ejecutivo — ${summary.organization}` : "Reporte Ejecutivo Global";
+      const pdf = await markdownToPdf(title, mdText, { subtitle: `Últimos ${summary.days} días · Generado ${new Date().toLocaleString("es-CO")}` });
+      const slug = (summary.organization ?? "global").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 32) || "global";
+      res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="reporte-ejecutivo-${slug}.pdf"`, "Cache-Control": "no-store" });
+      res.end(pdf);
+      return null;
+    }
+    return summary;
   });
 
   route("GET", "/api/modules", CAN.read, async () => [...builtinModules().values()].map(m => ({ id: m.manifest.id, category: m.manifest.category, modes: m.manifest.modes, changesState: m.manifest.changesState, ...(MODULE_LABELS[m.manifest.id] ?? { title: m.manifest.id, description: "" }) })));

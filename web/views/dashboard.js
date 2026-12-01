@@ -10,11 +10,12 @@ const MATURITY_TONE = { Sólido: "ok", Intermedio: "warn", Básico: "warn", Crí
 
 export async function dashboardView(ctx) {
   const reload = () => ctx.go("#/");
-  const [d, list, incidents, postureAudits] = await Promise.all([
+  const [d, list, incidents, postureAudits, execInit] = await Promise.all([
     api("GET", "/api/dashboard"),
     api("GET", "/api/assessments"),
     api("GET", "/api/incidents").catch(() => []),
     api("GET", "/api/prevention/audits").catch(() => []),
+    api("GET", "/api/reports/executive?days=30").catch(() => null),
   ]);
 
   const names = new Map(list.map((a) => [a.id, a.name]));
@@ -54,6 +55,42 @@ export async function dashboardView(ctx) {
     ), h("a", { href: "#/prevencion" }, "Escudo Preventivo"))
   );
 
+  let execState = { org: ctx.me?.user?.organization ?? "", days: 30, data: execInit };
+  const execBody = h("div", { class: "body stack" });
+  const renderExec = () => {
+    const s = execState.data;
+    if (!s) { execBody.replaceChildren(h("p", { class: "muted" }, "No se pudo cargar el resumen ejecutivo.")); return; }
+    const isGlobal = !ctx.me?.user?.organization;
+    const orgSel = isGlobal
+      ? h("select", { onchange: async (e) => { execState.org = e.target.value; await refreshExec(); } },
+          h("option", { value: "", selected: !execState.org }, "Consolidado global (todos los clientes)"),
+          ...(s.availableOrganizations ?? []).map((o) => h("option", { value: o, selected: execState.org === o }, o)))
+      : h("strong", {}, ctx.me.user.organization);
+    const daysSel = h("select", { onchange: async (e) => { execState.days = Number(e.target.value) || 30; await refreshExec(); } },
+      [["30", "Últimos 30 días"], ["90", "Últimos 90 días"], ["365", "Último año"]].map(([val, lbl]) =>
+        h("option", { value: val, selected: String(execState.days) === val }, lbl)));
+    const q = new URLSearchParams({ days: String(execState.days), format: "pdf" });
+    if (execState.org) q.set("organization", execState.org);
+    const pdfHref = `/api/reports/executive?${q.toString()}`;
+    execBody.replaceChildren(
+      h("div", { class: "row" },
+        h("label", {}, "Cliente: ", orgSel),
+        h("label", {}, "Periodo: ", daysSel),
+        h("a", { class: "btn primary small", href: pdfHref, target: "_blank" }, "Descargar PDF ejecutivo")),
+      h("dl", { class: "facts" },
+        h("dt", {}, "Incidentes (periodo / total)"), h("dd", {}, `${s.incidents.inPeriod} / ${s.incidents.total} (${s.incidents.open} abiertos, ${s.incidents.contained} contenidos)`),
+        h("dt", {}, "Hallazgos confirmados"), h("dd", {}, `${s.assessments.findings.confirmed} de ${s.assessments.findings.total} (Críticos: ${s.assessments.findings.bySeverity.critical}, Altos: ${s.assessments.findings.bySeverity.high})`),
+        h("dt", {}, "Postura preventiva"), h("dd", {}, s.posture.latestScore !== null ? `${s.posture.latestScore}% (${s.posture.latestMaturity}) · ${s.posture.openHighGaps} brecha(s) crítica/alta` : "Sin auditorías"),
+        h("dt", {}, "IOCs recurrentes"), h("dd", {}, s.incidents.topIocs.length ? s.incidents.topIocs.slice(0, 4).map((x) => `${x.kind}: ${x.value} (${x.count})`).join(", ") : "Ninguno en el periodo")));
+  };
+  const refreshExec = async () => {
+    const q = new URLSearchParams({ days: String(execState.days) });
+    if (execState.org) q.set("organization", execState.org);
+    execState.data = await api("GET", `/api/reports/executive?${q.toString()}`);
+    renderExec();
+  };
+  renderExec();
+
   const node = h("div", { class: "stack" },
     h("div", { class: "page-head" },
       h("div", {},
@@ -69,6 +106,7 @@ export async function dashboardView(ctx) {
       )
     ),
     kpis,
+    panel("Reporte ejecutivo por cliente", execBody),
     panel(`Incidentes activos (${activeIncidents.length})`,
       activeIncidents.length
         ? h("div", { class: "table-wrap" }, h("table", {},
