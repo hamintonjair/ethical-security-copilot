@@ -1,5 +1,5 @@
-import { h, api, panel, empty, stateSeal, fmtDate, toast, MODE, TARGET_TYPE, targetText, md, ApiError, loadChatDraft, saveChatDraft, clearChatDraft, startThinking } from "../lib.js";
-import { getModules } from "./shared.js";
+import { h, api, panel, empty, stateSeal, fmtDate, toast, MODE, STATE, TARGET_TYPE, targetText, md, ApiError, loadChatDraft, saveChatDraft, clearChatDraft, startThinking } from "../lib.js";
+import { getModules, pagerBar, pageSizeSelect } from "./shared.js";
 
 const ASSESSMENT_CHAT_KEY = "esc:ai-create:assessment";
 
@@ -62,16 +62,51 @@ function assessmentAiCreatePanel(ctx) {
 
 export async function assessmentsView(ctx) {
   const list = await api("GET", "/api/assessments");
+  let filterText = "", filterState = "all", page = 1, pageSize = 10;
+  const topPager = h("div", {});
+  const tableHost = h("div", {});
+
+  const paint = () => {
+    const q = filterText.trim().toLowerCase();
+    const filtered = list.filter((a) => {
+      if (filterState !== "all" && a.state !== filterState) return false;
+      if (q && !`${a.name} ${a.organization} ${a.state}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    if (page > totalPages) page = totalPages;
+    const slice = filtered.slice((page - 1) * pageSize, page * pageSize);
+    const onGo = (p) => { page = Math.max(1, Math.min(totalPages, p)); paint(); };
+
+    topPager.replaceChildren(filtered.length > pageSize ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "evaluaciones" }) : h("div", {}));
+    tableHost.replaceChildren(panel(null, slice.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", {}, "Evaluación"), h("th", {}, "Organización"), h("th", {}, "Estado"), h("th", {}, "Ventana"), h("th", {}, "Versión"))),
+      h("tbody", {}, slice.map((a) => h("tr", { class: "link", tabindex: "0", onclick: () => ctx.go(`#/evaluaciones/${a.id}`), onkeydown: (e) => { if (e.key === "Enter") ctx.go(`#/evaluaciones/${a.id}`); } },
+        h("td", {}, h("a", { href: `#/evaluaciones/${a.id}` }, a.name)), h("td", {}, a.organization), h("td", {}, stateSeal(a.state)),
+        h("td", {}, `${fmtDate(a.window.notBefore)} → ${fmtDate(a.window.notAfter)}`), h("td", {}, `v${a.version}`))))))
+      : empty(list.length ? "Sin evaluaciones que coincidan" : "Aún no hay evaluaciones",
+          list.length ? "Ajusta los filtros de búsqueda o estado." : ctx.can("createAssessment") ? "Crea la primera para definir un alcance autorizado." : "Un autorizador debe crear la primera.",
+          !list.length && ctx.can("createAssessment") ? h("a", { class: "btn primary", href: "#/evaluaciones/nueva" }, "Nueva evaluación") : null),
+      filtered.length ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "evaluaciones" }) : null));
+  };
+  paint();
+
+  const searchIn = h("input", { type: "text", placeholder: "Buscar por nombre u organización…", oninput: (e) => { filterText = e.target.value; page = 1; paint(); } });
+  const stateSel = h("select", { onchange: (e) => { filterState = e.target.value; page = 1; paint(); } },
+    h("option", { value: "all" }, "Estado: todos"),
+    ...Object.entries(STATE).map(([k, label]) => h("option", { value: k }, label)));
+  const sizeSel = pageSizeSelect(pageSize, (n) => { pageSize = n; page = 1; paint(); }, [10, 25, 50]);
+
   const main = h("div", { class: "stack" },
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Evaluaciones"), h("p", {}, "Cada evaluación es una autorización firmada: define qué se puede probar, cuándo y con qué límites.")),
       ctx.can("createAssessment") ? h("a", { class: "btn primary", href: "#/evaluaciones/nueva" }, "Nueva evaluación") : null),
-    panel(null, list.length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("th", {}, "Evaluación"), h("th", {}, "Organización"), h("th", {}, "Estado"), h("th", {}, "Ventana"), h("th", {}, "Versión"))),
-      h("tbody", {}, list.map((a) => h("tr", { class: "link", tabindex: "0", onclick: () => ctx.go(`#/evaluaciones/${a.id}`), onkeydown: (e) => { if (e.key === "Enter") ctx.go(`#/evaluaciones/${a.id}`); } },
-        h("td", {}, h("a", { href: `#/evaluaciones/${a.id}` }, a.name)), h("td", {}, a.organization), h("td", {}, stateSeal(a.state)),
-        h("td", {}, `${fmtDate(a.window.notBefore)} → ${fmtDate(a.window.notAfter)}`), h("td", {}, `v${a.version}`))))))
-      : empty("Aún no hay evaluaciones", ctx.can("createAssessment") ? "Crea la primera para definir un alcance autorizado." : "Un autorizador debe crear la primera.",
-          ctx.can("createAssessment") ? h("a", { class: "btn primary", href: "#/evaluaciones/nueva" }, "Nueva evaluación") : null)));
+    h("div", { class: "row" },
+      h("div", { class: "grow", style: "min-width:220px" }, searchIn),
+      h("div", { style: "width:180px" }, stateSel),
+      h("div", { style: "width:160px" }, sizeSel)
+    ),
+    topPager,
+    tableHost);
   const aiSide = assessmentAiCreatePanel(ctx);
   return { crumb: "Evaluaciones", title: "Evaluaciones", node: aiSide ? h("div", { class: "detail-layout" }, main, h("div", { class: "ai-side" }, aiSide)) : main };
 }

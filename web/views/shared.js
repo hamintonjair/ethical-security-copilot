@@ -93,4 +93,32 @@ export function plansTable(plans, { canDecide, nameOf, reload, showAssessment })
         h("td", {}, p.status === "pending_approval" && canDecide ? h("button", { class: "btn small primary", onclick: async () => { if (await reviewPlan(p, nameOf?.(p.assessmentId))) reload(); } }, "Revisar") : null));
     }))));
 }
+export function pagerBar({ total, page, pageSize, onGo, noun = "registros" }) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const cur = Math.max(1, Math.min(totalPages, page));
+  const start = total ? (cur - 1) * pageSize + 1 : 0;
+  const end = Math.min(total, cur * pageSize);
+  const nums = [];
+  for (let p = Math.max(1, cur - 2); p <= Math.min(totalPages, cur + 2); p++) nums.push(p);
+
+  return h("div", { class: "row", style: "justify-content:space-between;width:100%" },
+    h("span", { class: "muted" }, total ? `Mostrando ${start}–${end} de ${total} ${noun} · Página ${cur} de ${totalPages}` : `0 ${noun}`),
+    h("div", { class: "row", style: "gap:6px" },
+      h("button", { type: "button", class: "btn small", disabled: cur <= 1, onclick: () => onGo(1) }, "« Primera"),
+      h("button", { type: "button", class: "btn small", disabled: cur <= 1, onclick: () => onGo(cur - 1) }, "‹ Anterior"),
+      ...nums.map((p) => h("button", { type: "button", class: `btn small${p === cur ? " primary" : ""}`, onclick: () => onGo(p) }, String(p))),
+      h("button", { type: "button", class: "btn small", disabled: cur >= totalPages, onclick: () => onGo(cur + 1) }, "Siguiente ›"),
+      h("button", { type: "button", class: "btn small", disabled: cur >= totalPages, onclick: () => onGo(totalPages) }, "Última »")
+    )
+  );
+}
+
+export function pageSizeSelect(value, onChange, sizes = [10, 25, 50]) {
+  const sel = h("select", {
+    "aria-label": "Elementos por página",
+    onchange: () => onChange(Number(sel.value)),
+  }, sizes.map((n) => h("option", { value: String(n), selected: n === value }, `${n} por página`)));
+  return sel;
+}
+
 export { panel };

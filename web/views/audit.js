@@ -1,5 +1,5 @@
 import { h, api, panel, empty, seal, fmtDate, shortHash, toast, ROLE } from "../lib.js";
-import { actionLabel } from "./shared.js";
+import { actionLabel, pagerBar, pageSizeSelect } from "./shared.js";
 
 export async function auditView(ctx) {
   let pageSize = 25;
@@ -10,32 +10,6 @@ export async function auditView(ctx) {
   const topPager = h("div", {});
   const list = h("div", {});
   const status = h("div", {});
-
-  const pagerBar = (total, currentPage, totalPages, onGo) => {
-    const start = total ? (currentPage - 1) * pageSize + 1 : 0;
-    const end = Math.min(total, currentPage * pageSize);
-    const nums = [];
-    const from = Math.max(1, currentPage - 2);
-    const to = Math.min(totalPages, currentPage + 2);
-    for (let p = from; p <= to; p++) nums.push(p);
-
-    return h("div", { class: "row", style: "justify-content:space-between;width:100%" },
-      h("span", { class: "muted" }, total ? `Mostrando ${start}–${end} de ${total} eventos · Página ${currentPage} de ${totalPages}` : "0 eventos"),
-      h("div", { class: "row", style: "gap:6px" },
-        h("button", { type: "button", class: "btn small", disabled: currentPage <= 1, onclick: () => onGo(1) }, "« Primera"),
-        h("button", { type: "button", class: "btn small", disabled: currentPage <= 1, onclick: () => onGo(currentPage - 1) }, "‹ Anterior"),
-        ...nums.map((p) =>
-          h("button", {
-            type: "button",
-            class: `btn small${p === currentPage ? " primary" : ""}`,
-            onclick: () => onGo(p),
-          }, String(p))
-        ),
-        h("button", { type: "button", class: "btn small", disabled: currentPage >= totalPages, onclick: () => onGo(currentPage + 1) }, "Siguiente ›"),
-        h("button", { type: "button", class: "btn small", disabled: currentPage >= totalPages, onclick: () => onGo(totalPages) }, "Última »")
-      )
-    );
-  };
 
   const render = async () => {
     const offset = (page - 1) * pageSize;
@@ -52,11 +26,11 @@ export async function auditView(ctx) {
       h("div", { class: "meta" }, h("span", {}, fmtDate(r.ts)), h("span", {}, `${r.actor} (${ROLE[r.role] ?? r.role})`), h("span", { class: "mono", title: r.hash }, `#${r.seq} · ${shortHash(r.hash)}…`)),
       r.payload && r.payload !== "{}" && r.payload !== "null" ? h("details", {}, h("summary", {}, "Detalle"), h("pre", { class: "report" }, pretty(r.payload))) : null));
 
-    const goPage = (p) => { page = Math.max(1, Math.min(totalPages, p)); render(); };
-    topPager.replaceChildren(pagerBar(d.total, page, totalPages, goPage));
+    const onGo = (p) => { page = Math.max(1, Math.min(totalPages, p)); render(); };
+    topPager.replaceChildren(pagerBar({ total: d.total, page, pageSize, onGo, noun: "eventos" }));
     list.replaceChildren(panel(`Registro (${d.total} eventos)`,
       items.length ? h("ol", { class: `chain${broken ? " bad" : ""}` }, items) : empty("Sin eventos", query ? "No hay registros que coincidan con tu búsqueda." : "Todavía no hay actividad registrada."),
-      pagerBar(d.total, page, totalPages, goPage)));
+      pagerBar({ total: d.total, page, pageSize, onGo, noun: "eventos" })));
   };
 
   const verify = async (btn) => {
@@ -77,10 +51,7 @@ export async function auditView(ctx) {
     onkeydown: (e) => { if (e.key === "Enter") { query = searchIn.value.trim(); page = 1; render(); } },
   });
   const searchBtn = h("button", { type: "button", class: "btn", onclick: () => { query = searchIn.value.trim(); page = 1; render(); } }, "Buscar");
-  const sizeSel = h("select", {
-    "aria-label": "Eventos por página",
-    onchange: () => { pageSize = Number(sizeSel.value); page = 1; render(); },
-  }, [15, 25, 50, 100].map((n) => h("option", { value: String(n), selected: n === pageSize }, `${n} por página`)));
+  const sizeSel = pageSizeSelect(pageSize, (n) => { pageSize = n; page = 1; render(); }, [15, 25, 50, 100]);
 
   await render();
 

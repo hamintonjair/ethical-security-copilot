@@ -1,4 +1,5 @@
 import { h, api, panel, empty, seal, fmtDate, toast, copyText, download, formDialog, confirmDialog, openDialog, errorBox, md, loadChatDraft, saveChatDraft, clearChatDraft, startThinking } from "../lib.js";
+import { pagerBar, pageSizeSelect } from "./shared.js";
 
 const INCIDENT_CHAT_KEY = "esc:ai-create:incident";
 
@@ -400,8 +401,9 @@ let liveListTimer = null;
 export async function incidentsView(ctx) {
   if (liveListTimer) { clearInterval(liveListTimer); liveListTimer = null; }
   let list = await api("GET", "/api/incidents");
-  let filterText = "", filterStatus = "all", filterSev = "all", liveOn = true;
+  let filterText = "", filterStatus = "all", filterSev = "all", liveOn = true, page = 1, pageSize = 10;
 
+  const topPager = h("div", {});
   const tableHost = h("div", {});
   const liveLabel = h("span", { class: "muted" }, "En vivo (15s)");
 
@@ -433,7 +435,12 @@ export async function incidentsView(ctx) {
       if (q && !`${i.organization} ${i.summary} ${(i.types ?? []).join(" ")}`.toLowerCase().includes(q)) return false;
       return true;
     });
-    const rows = filtered.map((i) => h("tr", {},
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    if (page > totalPages) page = totalPages;
+    const slice = filtered.slice((page - 1) * pageSize, page * pageSize);
+    const onGo = (p) => { page = Math.max(1, Math.min(totalPages, p)); paintTable(); };
+
+    const rows = slice.map((i) => h("tr", {},
       h("td", {}, h("a", { href: `#/incidentes/${i.id}` }, i.organization), i.source === "correlation" ? h("span", {}, " ", seal("Auto-correlado", "mute")) : null),
       h("td", {}, seal(INC_SEV[i.severity ?? "medium"] ?? "Medio", INC_SEV_TONE[i.severity ?? "medium"] ?? "warn")),
       h("td", {}, i.summary.slice(0, 76)),
@@ -441,9 +448,11 @@ export async function incidentsView(ctx) {
       h("td", {}, `${i.evidenceCount} ev. · ${i.actionCount ?? 0} acc.`),
       h("td", {}, fmtDate(i.createdAt))
     ));
-    tableHost.replaceChildren(panel(null, filtered.length
+    topPager.replaceChildren(filtered.length > pageSize ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "incidentes" }) : h("div", {}));
+    tableHost.replaceChildren(panel(null, slice.length
       ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Organización", "Severidad", "Resumen", "Estado", "Actividad", "Abierto"].map((t) => h("th", {}, t)))), h("tbody", {}, rows)))
-      : empty("Sin incidentes que coincidan", "Ajusta los filtros o abre un caso cuando haya un ataque en curso.")));
+      : empty("Sin incidentes que coincidan", "Ajusta los filtros o abre un caso cuando haya un ataque en curso."),
+      filtered.length ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "incidentes" }) : null));
   };
   paintTable();
 
@@ -463,11 +472,12 @@ export async function incidentsView(ctx) {
     refreshNow(true);
   }, 15_000);
 
-  const searchIn = h("input", { type: "text", placeholder: "Buscar por cliente, resumen o tipo…", oninput: (e) => { filterText = e.target.value; paintTable(); } });
-  const statusSel = h("select", { onchange: (e) => { filterStatus = e.target.value; paintTable(); } },
+  const searchIn = h("input", { type: "text", placeholder: "Buscar por cliente, resumen o tipo…", oninput: (e) => { filterText = e.target.value; page = 1; paintTable(); } });
+  const statusSel = h("select", { onchange: (e) => { filterStatus = e.target.value; page = 1; paintTable(); } },
     h("option", { value: "all" }, "Estado: todos"), h("option", { value: "open" }, "Abiertos"), h("option", { value: "contained" }, "Contenidos"), h("option", { value: "closed" }, "Cerrados"));
-  const sevSel = h("select", { onchange: (e) => { filterSev = e.target.value; paintTable(); } },
+  const sevSel = h("select", { onchange: (e) => { filterSev = e.target.value; page = 1; paintTable(); } },
     h("option", { value: "all" }, "Severidad: todas"), h("option", { value: "critical" }, "Crítico"), h("option", { value: "high" }, "Alto"), h("option", { value: "medium" }, "Medio"), h("option", { value: "low" }, "Bajo"));
+  const sizeSel = pageSizeSelect(pageSize, (n) => { pageSize = n; page = 1; paintTable(); }, [10, 25, 50]);
   const liveCb = h("input", { type: "checkbox", checked: true, onchange: (e) => { liveOn = e.target.checked; liveLabel.textContent = liveOn ? "En vivo (15s)" : "Pausado"; } });
 
   const main = h("div", { class: "stack" },
@@ -481,8 +491,10 @@ export async function incidentsView(ctx) {
     h("div", { class: "row" },
       h("div", { class: "grow", style: "min-width:220px" }, searchIn),
       h("div", { style: "width:170px" }, statusSel),
-      h("div", { style: "width:170px" }, sevSel)
+      h("div", { style: "width:170px" }, sevSel),
+      h("div", { style: "width:160px" }, sizeSel)
     ),
+    topPager,
     tableHost);
   const aiSide = incidentAiCreatePanel(ctx);
   return { crumb: "Incidentes", title: "Incidentes", node: aiSide ? h("div", { class: "detail-layout" }, main, h("div", { class: "ai-side" }, aiSide)) : main };
