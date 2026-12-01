@@ -316,6 +316,15 @@ export class Store {
     return true;
   }
 
+  async deleteSecurityIntegration(id: string, actor: string) {
+    const cur = (await this.db.query("select name from public.security_integrations where id=$1", [id]))[0];
+    if (!cur) return false;
+    await this.db.query("delete from public.security_events where integration_id=$1", [id]);
+    await this.db.query("delete from public.security_integrations where id=$1", [id]);
+    await this.audit({ actor, role: "authorizer", action: "integration:deleted", payload: { integrationId: id, name: cur.name } });
+    return true;
+  }
+
   /** Se corrige o completa después de crear la fuente, p. ej. cuando al conectar un cliente todavía no se tenía su contacto. */
   async setSecurityIntegrationAttribution(id: string, input: { organization: string | null; contactName: string | null; contactEmail: string | null }, actor: string) {
     const rows = await this.db.query("update public.security_integrations set organization=$2,contact_name=$3,contact_email=$4,updated_at=now() where id=$1 returning id", [id, input.organization, input.contactName, input.contactEmail]);

@@ -32,12 +32,18 @@ const linkFor = (e: AlertEvent): string | null => {
 };
 
 /** Construye el cuerpo exacto que se envía (expuesto para pruebas). */
-export function buildPayload(event: AlertEvent): Record<string, unknown> {
-  return {
+export function buildPayload(event: AlertEvent, webhookUrl = ""): Record<string, unknown> {
+  const link = linkFor(event);
+  const sev = event.severity ? ` [${event.severity.toUpperCase()}]` : "";
+  const summaryLine = `🛡️ *Ethical Security Copilot*${sev}: ${event.title}${event.asset ? ` · Activo: \`${event.asset}\`` : ""}${link ? `\n${link}` : ""}`;
+  const base: Record<string, unknown> = {
     type: event.kind, title: event.title, severity: event.severity ?? null, asset: event.asset ?? null,
     assessmentId: event.assessmentId ?? null, incidentId: event.incidentId ?? null, findingId: event.findingId ?? null,
-    url: linkFor(event), sentAt: new Date().toISOString(),
+    url: link, sentAt: new Date().toISOString(),
   };
+  if (/hooks\.slack\.com\//i.test(webhookUrl)) base.text = summaryLine;
+  else if (/discord(?:app)?\.com\/api\/webhooks\//i.test(webhookUrl)) base.content = summaryLine;
+  return base;
 }
 
 /** Evalúa si, con la configuración dada, este evento debe disparar una alerta. */
@@ -53,7 +59,7 @@ export async function sendAlertIfDue(store: Store, event: AlertEvent, fetchImpl:
     const cfg = await store.getAlertsSecret();
     if (!cfg) return; // deshabilitado, o sin webhook configurado
     if (!isDue(event, cfg)) return;
-    const payload = buildPayload(event);
+    const payload = buildPayload(event, cfg.webhookUrl);
     const body = JSON.stringify(payload);
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (cfg.secret) headers["x-esc-signature"] = createHmac("sha256", cfg.secret).update(body).digest("hex");

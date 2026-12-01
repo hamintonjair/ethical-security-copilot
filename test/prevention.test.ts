@@ -8,7 +8,8 @@ import { evaluateThreat, PREVENTION_GUIDES } from "../src/prevention.js";
 import { computePostureScore, buildPostureReport, POSTURE_CONTROLS } from "../src/posture.js";
 import { generateLookalikeDomains, checkTyposquatting, enrichIocs } from "../src/threat_intel.js";
 import { containmentRules, buildIncidentReport, buildActionableTemplate } from "../src/incident.js";
-import { blockIpsInCloudflare, testCloudflareZone, isPublicBlockableIp } from "../src/cloudflare.js";
+import { blockIpsInCloudflare, testCloudflareZone, listCloudflareBlockRules, deleteCloudflareRule, isPublicBlockableIp } from "../src/cloudflare.js";
+import { buildPayload } from "../src/alerts.js";
 import { sha256 } from "../src/crypto.js";
 
 const KEY = Buffer.from("prevent-key-prevent-key-12345678");
@@ -282,4 +283,34 @@ test("Cloudflare WAF: cifra token en Store, rechaza IPs privadas y bloquea IP p�
   assert.equal(res[0].ok, true);
   assert.equal(res[0].ruleId, "cf-rule-abc123");
   assert.equal(res[1].ok, false);
+
+  const listed = await listCloudflareBlockRules({
+    apiToken: "tok",
+    zoneId: "023e105f4ecef8ad9ca31a8372d0c353",
+    fetchImpl: (async () => new Response(JSON.stringify({ success: true, result: [{ id: "r1", mode: "block", configuration: { target: "ip", value: "203.0.113.55" }, notes: "ESC" }] }), { status: 200 })) as typeof fetch,
+  });
+  assert.equal(listed.ok, true);
+  assert.equal(listed.rules[0].value, "203.0.113.55");
+
+  const del = await deleteCloudflareRule({
+    apiToken: "tok",
+    zoneId: "023e105f4ecef8ad9ca31a8372d0c353",
+    ruleId: "r1",
+    fetchImpl: (async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as typeof fetch,
+  });
+  assert.equal(del.ok, true);
+});
+
+test("Configuración real: webhooks Slack/Discord y eliminación de fuentes de seguridad", async () => {
+  const slack = buildPayload({ kind: "incident_open", title: "Incidente crítico", severity: "critical", asset: "api.jojama.com" }, "https://hooks.slack.com/services/T00/B00/XXX");
+  assert.ok(typeof slack.text === "string" && slack.text.includes("Incidente crítico"));
+
+  const discord = buildPayload({ kind: "finding", title: "SQLi", severity: "high" }, "https://discord.com/api/webhooks/123/abc");
+  assert.ok(typeof discord.content === "string" && discord.content.includes("SQLi"));
+
+  const store = await Store.open("memory", KEY);
+  const src = await store.createSecurityIntegration({ name: "Fuente prueba", provider: "generic" }, "hamilton");
+  const ok = await store.deleteSecurityIntegration(src.id, "hamilton");
+  assert.equal(ok, true);
+  assert.equal((await store.listSecurityIntegrations()).length, 0);
 });

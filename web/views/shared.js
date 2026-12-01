@@ -28,6 +28,8 @@ const ACTIONS = {
   "alert:failed": "Fallo al enviar alerta webhook",
   "cloudflare:config_updated": "Configuración de Cloudflare WAF actualizada",
   "cloudflare:ip_blocked": "IP(s) bloqueadas en Cloudflare WAF",
+  "cloudflare:ip_unblocked": "IP desbloqueada en Cloudflare WAF",
+  "integration:deleted": "Fuente de seguridad eliminada",
 };
 export function actionLabel(a) {
   if (ACTIONS[a]) return ACTIONS[a];

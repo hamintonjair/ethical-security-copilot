@@ -14,7 +14,7 @@ import { Gateway } from "../gateway.js";
 import { runScanInitiate, runScanStop } from "../scan.js";
 import { OAuth, OAuthError } from "../oauth.js";
 import { IncidentCreateIn, IncidentUpdateIn, IncidentActionCreateIn, IncidentActionUpdateIn, IncidentTemplateKind, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, PreventionCheckIn, TyposquatCheckIn, IocEnrichIn, PostureAuditCreateIn, PostureAuditUpdateIn, CloudflareConfigIn, CloudflareTestIn, CloudflareBlockIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
-import { testCloudflareZone, blockIpsInCloudflare } from "../cloudflare.js";
+import { testCloudflareZone, blockIpsInCloudflare, listCloudflareBlockRules, deleteCloudflareRule } from "../cloudflare.js";
 import { containmentRules, buildIncidentReport, buildActionableTemplate, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "../incident.js";
 import { sha256 } from "../crypto.js";
 import { analyzeEvidence, evaluateThreat, PREVENTION_GUIDES } from "../prevention.js";
@@ -567,6 +567,21 @@ export function createApi(ctx: ApiCtx) {
     }
     return testCloudflareZone({ apiToken, zoneId: input.zoneId });
   });
+  route("GET", "/api/cloudflare/rules", CAN.aiConfig, async () => {
+    const cf = await store.getCloudflareSecret();
+    if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF primero.");
+    const r = await listCloudflareBlockRules({ apiToken: cf.apiToken, zoneId: cf.zoneId });
+    if (!r.ok) throw new HttpError(400, "CLOUDFLARE_ERROR", r.error || "No se pudieron consultar las reglas.");
+    return { zoneName: cf.zoneName || cf.zoneId, rules: r.rules };
+  });
+  route("POST", "/api/cloudflare/rules/:ruleId/delete", CAN.aiConfig, async ({ s, params, body }) => {
+    const cf = await store.getCloudflareSecret();
+    if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF primero.");
+    const r = await deleteCloudflareRule({ apiToken: cf.apiToken, zoneId: cf.zoneId, ruleId: params[0] });
+    if (!r.ok) throw new HttpError(400, "CLOUDFLARE_ERROR", r.error || "No se pudo eliminar la regla.");
+    await store.audit({ ...who(s), action: "cloudflare:ip_unblocked", payload: { zoneId: cf.zoneId, ruleId: params[0], value: String(body?.value ?? "") } });
+    return { ok: true };
+  });
   route("POST", "/api/incidents/:id/cloudflare-block", CAN.openIncident, async ({ s, params, body }) => {
     const input = CloudflareBlockIn.parse(body);
     const rec = await mustFindIncident(params[0]);
@@ -622,6 +637,10 @@ export function createApi(ctx: ApiCtx) {
     const res = await store.sendTestSecurityEvent(params[0], s.user.username);
     if (!res || res.status !== "accepted") throw new HttpError(400, "TEST_FAILED", "La fuente no existe o está desactivada.");
     return { ok: true, eventId: res.eventId };
+  });
+  route("POST", "/api/integrations/:id/delete", CAN.integrationsConfig, async ({ s, params }) => {
+    if (!await store.deleteSecurityIntegration(params[0], s.user.username)) throw new HttpError(404, "NOT_FOUND", "La integración no existe.");
+    return { ok: true };
   });
 
   route("POST", "/api/incidents/:id/ai-assist", CAN.incidentWork, async ({ s, params, body }) => {

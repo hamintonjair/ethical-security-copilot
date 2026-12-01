@@ -1,4 +1,5 @@
-import { h, api, panel, toast, fmtDate, formDialog, copyText, errorBox } from "../lib.js";
+import { h, api, panel, empty, seal, toast, fmtDate, formDialog, confirmDialog, copyText, errorBox } from "../lib.js";
+import { pagerBar, pageSizeSelect } from "./shared.js";
 
 const PROVIDERS = [
   ["anthropic", "Anthropic (Claude)"],
@@ -26,7 +27,7 @@ function alertsPanel(ctx, acfg) {
   const testOut = h("p", {});
 
   const fieldsBox = h("div", { class: "stack" },
-    h("div", { class: "field" }, h("label", {}, "URL del webhook"), webhookUrl, h("span", { class: "hint" }, "Se envía un POST en JSON cuando ocurra un evento que cumpla el umbral. Es solo un aviso: nada se bloquea ni se ejecuta automáticamente desde aquí.")),
+    h("div", { class: "field" }, h("label", {}, "URL del webhook"), webhookUrl, h("span", { class: "hint" }, "Compatible con endpoints propios (POST JSON + X-ESC-Signature), n8n, Slack (hooks.slack.com) y Discord (discord.com/api/webhooks). Es solo un aviso: nada se bloquea automáticamente.")),
     h("div", { class: "field" }, h("label", {}, "Avisar desde"), minSeverity, h("span", { class: "hint" }, "Umbral de severidad para los hallazgos registrados en evaluaciones.")),
     h("div", { class: "field" }, h("label", {}, notifyIncident, " Avisar también al abrir un incidente")),
     h("div", { class: "field" }, h("label", {}, "Secreto de firma (opcional)"), secret, h("span", { class: "hint" }, "Si lo defines, cada envío incluye la cabecera X-ESC-Signature (HMAC-SHA256 del cuerpo) para que tu endpoint verifique que viene de aquí.")),
@@ -68,8 +69,9 @@ function integrationsPanel(initial) {
   const name = h("input", { type: "text", maxlength: "100", placeholder: "Ej.: Wazuh del servidor principal", autocomplete: "off" });
   const provider = h("select", {}, [
     ["wazuh", "Wazuh"],
-    ["generic", "Webhook compatible (genérico)"],
-    ["cloudflare", "Cloudflare (aún sin guía de integración)"], ["other", "Otro proveedor"],
+    ["generic", "Webhook genérico / Fail2ban / Nginx"],
+    ["cloudflare", "Cloudflare (WAF / Worker)"],
+    ["other", "Otro proveedor"],
   ].map(([v, label]) => h("option", { value: v }, label)));
   const organization = h("input", { type: "text", maxlength: "200", placeholder: "Cliente/organización dueña de esta fuente", autocomplete: "off" });
   const contactName = h("input", { type: "text", maxlength: "200", placeholder: "Nombre del contacto", autocomplete: "off" });
@@ -107,6 +109,32 @@ function integrationsPanel(initial) {
       await reload(); toast("Atribución actualizada.");
     } catch (e) { toast(e.issues?.map(i => i.message).join(" ") || e.message, true); }
   };
+  let evPage = 1, evSize = 10, evQuery = "";
+  const evPager = h("div", {});
+  const evSearch = h("input", { type: "text", placeholder: "Filtrar eventos por título, activo o fuente…", oninput: (e) => { evQuery = e.target.value; evPage = 1; renderEvents(); } });
+  const evSizeSel = pageSizeSelect(evSize, (n) => { evSize = n; evPage = 1; renderEvents(); }, [10, 25, 50]);
+
+  const renderEvents = () => {
+    const q = evQuery.trim().toLowerCase();
+    const filtered = state.events.filter((ev) => !q || `${ev.title} ${ev.summary} ${ev.asset ?? ""} ${ev.integrationName} ${ev.category}`.toLowerCase().includes(q));
+    const totalPages = Math.max(1, Math.ceil(filtered.length / evSize));
+    if (evPage > totalPages) evPage = totalPages;
+    const slice = filtered.slice((evPage - 1) * evSize, evPage * evSize);
+    const onGo = (p) => { evPage = Math.max(1, Math.min(totalPages, p)); renderEvents(); };
+    evPager.replaceChildren(filtered.length ? pagerBar({ total: filtered.length, page: evPage, pageSize: evSize, onGo, noun: "eventos" }) : h("div", {}));
+    events.replaceChildren(...(slice.length ? slice.map((ev) => h("article", { class: "finding" },
+      h("div", { class: "row" },
+        seal(ev.severity.toUpperCase(), ev.severity === "critical" || ev.severity === "high" ? "bad" : ev.severity === "medium" ? "warn" : "mute"),
+        h("strong", { class: "grow" }, ev.title),
+        h("span", { class: "muted" }, `${ev.integrationName}${ev.asset ? ` · ${ev.asset}` : ""}`)
+      ),
+      h("p", { style: "margin-top:6px" }, ev.summary),
+      h("div", { class: "row", style: "margin-top:6px" },
+        ev.incidentId ? h("a", { href: `#/incidentes/${ev.incidentId}` }, "→ Ver incidente correlado") : h("span", { class: "muted" }, "Señal aislada (sin incidente)"),
+        h("span", { class: "muted" }, `Observado: ${fmtDate(ev.observedAt)} · Recibido: ${fmtDate(ev.receivedAt)}`)
+      ))) : [empty("Sin eventos", q ? "No hay eventos que coincidan con tu búsqueda." : "Todavía no se han recibido eventos.")]));
+  };
+
   const render = () => {
     list.replaceChildren(...(state.integrations.length ? state.integrations.map((it) => {
       const ep = `${location.origin}/hooks/security/${it.id}`;
@@ -129,14 +157,14 @@ function integrationsPanel(initial) {
             h("button", { class: "btn small", onclick: async () => {
               try { await api("POST", `/api/integrations/${it.id}/enabled`, { enabled: !it.enabled }); await reload(); }
               catch (e) { toast(e.message, true); }
-            } }, it.enabled ? "Desactivar" : "Activar"))));
+            } }, it.enabled ? "Desactivar" : "Activar"),
+            h("button", { class: "btn small danger", onclick: async () => {
+              if (!(await confirmDialog({ title: `Eliminar fuente «${it.name}»`, danger: true, confirm: "Eliminar", body: h("p", { class: "muted" }, "Se eliminará la fuente y sus eventos recibidos (los incidentes ya abiertos conservan su evidencia).") }))) return;
+              try { await api("POST", `/api/integrations/${it.id}/delete`, {}); await reload(); toast("Fuente eliminada."); }
+              catch (e) { toast(e.message, true); }
+            } }, "Eliminar"))));
     }) : [h("p", { class: "muted" }, "Aún no hay fuentes conectadas.")]));
-    events.replaceChildren(...(state.events.length ? state.events.slice(0, 25).map((ev) => panel(ev.title,
-      h("div", { class: "body stack" },
-        h("p", {}, `${ev.severity.toUpperCase()} · ${ev.category} · ${ev.integrationName}${ev.asset ? ` · ${ev.asset}` : ""}`),
-        h("p", {}, ev.summary),
-        ev.incidentId ? h("p", {}, h("a", { href: `#/incidentes/${ev.incidentId}` }, "→ Correlacionado en un incidente")) : h("p", { class: "muted" }, "Sin correlacionar todavía (señal aislada)."),
-        h("p", { class: "muted" }, `Observado: ${fmtDate(ev.observedAt)} · Recibido: ${fmtDate(ev.receivedAt)}`)))) : [h("p", { class: "muted" }, "Todavía no se han recibido eventos.")]));
+    renderEvents();
   };
   const reload = async () => { state = await api("GET", "/api/integrations"); render(); };
   const create = async () => {
@@ -174,7 +202,14 @@ curl -sS -X POST "$ESC_URL" -H "Content-Type: application/json" -H "X-ESC-Timest
       h("p", {}, "1. Entrante (detección): crea un flujo en n8n o Cloudflare Worker que reciba alertas de Cloudflare WAF, Google Workspace o Microsoft 365, firme el JSON con HMAC-SHA256 y lo envíe al endpoint de tu fuente."),
       h("p", {}, "2. Saliente (aviso inmediato al celular): arriba en «Alertas por webhook», pon el webhook de n8n / Slack / Discord / Telegram para recibir notificación instantánea cada vez que se abra un incidente o aparezca un hallazgo crítico.")),
     h("details", {}, h("summary", {}, "Formato de evento esperado (webhook genérico u otra fuente)"), h("p", {}, "La petición debe ser POST application/json y estar firmada con HMAC-SHA256. El identificador del evento debe ser único por fuente para evitar duplicados. El campo \"asset\" (host, usuario, IP…) es el que usa el motor de correlación para agrupar señales."), h("pre", {}, example)),
-    message, list, h("h3", {}, "Eventos recibidos"), events));
+    message, list,
+    h("h3", {}, "Eventos recibidos"),
+    h("div", { class: "row" },
+      h("div", { class: "grow", style: "min-width:220px" }, evSearch),
+      h("div", { style: "width:160px" }, evSizeSel)
+    ),
+    evPager,
+    events));
 }
 
 function cloudflarePanel(initial) {
@@ -220,6 +255,39 @@ function cloudflarePanel(initial) {
     } catch (e) { testOut.textContent = `✗ ${e.issues?.map((i) => i.message).join(" ") || e.message}`; testOut.className = "err"; }
   };
 
+  const rulesBox = h("div", { class: "stack" });
+  const loadRules = async () => {
+    rulesBox.replaceChildren(h("p", { class: "muted" }, "Consultando reglas activas en Cloudflare…"));
+    try {
+      const r = await api("GET", "/api/cloudflare/rules");
+      if (!r.rules.length) {
+        rulesBox.replaceChildren(h("p", { class: "muted" }, `Sin reglas de bloqueo activo en ${r.zoneName}.`));
+        return;
+      }
+      rulesBox.replaceChildren(
+        h("div", { class: "table-wrap" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["IP / Objetivo", "Notas", "Creada", ""].map((t) => h("th", {}, t)))),
+          h("tbody", {}, r.rules.map((rule) =>
+            h("tr", {},
+              h("td", { class: "mono" }, rule.value),
+              h("td", {}, rule.notes || "—"),
+              h("td", {}, rule.createdOn ? fmtDate(rule.createdOn) : "—"),
+              h("td", {}, h("button", {
+                type: "button",
+                class: "btn small danger",
+                onclick: async () => {
+                  if (!(await confirmDialog({ title: `Desbloquear ${rule.value} en Cloudflare`, danger: true, confirm: "Desbloquear IP", body: h("p", { class: "muted" }, "Se eliminará esta regla de bloqueo de tu zona de Cloudflare.") }))) return;
+                  try { await api("POST", `/api/cloudflare/rules/${rule.id}/delete`, { value: rule.value }); toast(`${rule.value} desbloqueada.`); loadRules(); }
+                  catch (e) { toast(e.message, true); }
+                },
+              }, "Desbloquear"))
+            )
+          ))
+        ))
+      );
+    } catch (e) { rulesBox.replaceChildren(h("p", { class: "err" }, e.message)); }
+  };
+
   return panel("Bloqueo directo en Cloudflare WAF (con aprobación humana)", h("div", { class: "body stack" },
     h("p", { class: "muted" }, "Permite que un autorizador u operador bloquee IPs atacantes en Cloudflare con 1 clic desde un incidente, siempre tras confirmación explícita. La IA nunca puede ejecutar este bloqueo por su cuenta."),
     h("div", { class: "field" }, h("label", {}, enabled, " Activar bloqueo directo en Cloudflare WAF")),
@@ -227,8 +295,11 @@ function cloudflarePanel(initial) {
     status, err,
     h("div", { class: "row" },
       h("button", { class: "btn primary", onclick: save }, "Guardar"),
-      h("button", { class: "btn", type: "button", onclick: test }, "Probar conexión con Cloudflare")),
-    testOut));
+      h("button", { class: "btn", type: "button", onclick: test }, "Probar conexión con Cloudflare"),
+      h("button", { class: "btn", type: "button", onclick: loadRules }, "Ver reglas activas")
+    ),
+    testOut,
+    rulesBox));
 }
 
 export async function aiConfigView(ctx) {
@@ -316,10 +387,8 @@ export async function aiConfigView(ctx) {
     } catch (e) { testOut.textContent = `✗ ${e.issues?.length ? e.issues.map((i) => i.message).join(" ") : e.message}`; testOut.className = "err"; }
   };
 
-  // Al entrar (o volver) a esta vista, si ya hay una llave guardada se comprueba sola con esa llave —
-  // así se ve de una vez si la conexión sigue viva, sin tener que pegar la llave de nuevo y pulsar
-  // los botones a mano cada vez que se sale y se vuelve.
-  if (cfg.enabled && cfg.hasKey) { loadModels(); test(); }
+  // No auto-ejecutamos loadModels() ni test() al abrir Configuración para evitar consumir
+  // cuota gratuita de Gemini/OpenAI innecesariamente; usa los botones cuando quieras probar o cambiar modelo.
 
   return { crumb: "Configuración", title: "Configuración", node: h("div", { class: "stack" },
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Integración de IA"),

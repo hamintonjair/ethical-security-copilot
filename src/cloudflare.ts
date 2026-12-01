@@ -95,3 +95,70 @@ export async function blockIpsInCloudflare(opts: {
   }
   return results;
 }
+
+export interface CfAccessRule {
+  id: string;
+  mode: string;
+  target: string;
+  value: string;
+  notes: string;
+  createdOn: string;
+}
+
+export async function listCloudflareBlockRules(opts: {
+  apiToken: string;
+  zoneId: string;
+  fetchImpl?: CfFetchFn;
+}): Promise<{ ok: boolean; rules: CfAccessRule[]; error?: string }> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 8000);
+    const r = await fetchImpl(`${CF_BASE}/zones/${encodeURIComponent(opts.zoneId)}/firewall/access_rules/rules?mode=block&per_page=50`, {
+      headers: { Authorization: `Bearer ${opts.apiToken}`, "Content-Type": "application/json" },
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    const j: any = await r.json().catch(() => null);
+    if (!r.ok || !j?.success) {
+      return { ok: false, rules: [], error: j?.errors?.map((e: any) => e.message).join("; ") || `HTTP ${r.status}` };
+    }
+    const rules: CfAccessRule[] = (j.result ?? []).map((x: any) => ({
+      id: String(x.id ?? ""),
+      mode: String(x.mode ?? "block"),
+      target: String(x.configuration?.target ?? "ip"),
+      value: String(x.configuration?.value ?? ""),
+      notes: String(x.notes ?? ""),
+      createdOn: String(x.created_on ?? ""),
+    }));
+    return { ok: true, rules };
+  } catch (e) {
+    return { ok: false, rules: [], error: (e as Error).message };
+  }
+}
+
+export async function deleteCloudflareRule(opts: {
+  apiToken: string;
+  zoneId: string;
+  ruleId: string;
+  fetchImpl?: CfFetchFn;
+}): Promise<{ ok: boolean; error?: string }> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 8000);
+    const r = await fetchImpl(`${CF_BASE}/zones/${encodeURIComponent(opts.zoneId)}/firewall/access_rules/rules/${encodeURIComponent(opts.ruleId)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${opts.apiToken}`, "Content-Type": "application/json" },
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    const j: any = await r.json().catch(() => null);
+    if (!r.ok || !j?.success) {
+      return { ok: false, error: j?.errors?.map((e: any) => e.message).join("; ") || `HTTP ${r.status}` };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
