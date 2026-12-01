@@ -7,6 +7,7 @@ import type { ModuleManifest } from "./schemas.js";
 import type { Module, Suggestion } from "./modules.js";
 import { GatewayDenied } from "./gateway.js";
 import { hostOf, type Target } from "./scope.js";
+import { checkTyposquatting } from "./threat_intel.js";
 
 type Manifest = z.infer<typeof ModuleManifest>;
 const manifest = (id: string, category: Manifest["category"], modes: Manifest["modes"]): Manifest => ({ id, category, modes, changesState: false, intrusive: false, runner: { image: "builtin", args: [], timeoutSec: 60 } });
@@ -233,4 +234,32 @@ export const exposedFilesAudit: Module = {
   },
 };
 
-export const webModules: Module[] = [tlsAudit, cookieAudit, corsAudit, httpMethodsAudit, dnsEmailAudit, exposedFilesAudit];
+/* ---------- Typosquatting / Dominios clonados (DNS pasivo A + MX) ---------- */
+export const typosquatAudit: Module = {
+  manifest: manifest("typosquat_audit", "surface", ["active"]),
+  async run({ target }) {
+    const host = hostOf(target);
+    if (!host || isIP(host) || target.type === "cidr") throw new Error("typosquat_audit requiere un dominio (o una url con dominio)");
+    const res = await checkTyposquatting(host, { resolveDns: true });
+    const facts = [
+      `Se evaluaron ${res.checked} variantes de suplantación/typosquatting para ${res.sourceDomain}.`,
+      `Variantes activas en DNS: ${res.activeCount}.`,
+    ];
+    const out: Suggestion[] = [];
+    for (const f of res.findings.filter((x) => x.registered)) {
+      facts.push(`Dominio similar activo: ${f.domain} (${f.technique}) — IPs: ${f.ips.join(", ") || "—"}; MX: ${f.hasMx ? "SÍ" : "no"}.`);
+      out.push(sug(
+        f.hasMx ? `Dominio similar activo con correo MX: ${f.domain}` : `Dominio similar activo en DNS: ${f.domain}`,
+        f.hasMx ? "high" : "medium",
+        f.domain,
+        f.hasMx
+          ? `Variante (${f.technique}) de ${res.sourceDomain} con registros MX activos: puede usarse para enviar correos de phishing suplantando tu marca.`
+          : `Variante (${f.technique}) de ${res.sourceDomain} que resuelve en DNS (${f.ips.join(", ")}). Confirmar si pertenece a tu organización o solicitar takedown.`,
+        "Suplantación de marca · T1583.001",
+      ));
+    }
+    return { facts, suggestions: out };
+  },
+};
+
+export const webModules: Module[] = [tlsAudit, cookieAudit, corsAudit, httpMethodsAudit, dnsEmailAudit, exposedFilesAudit, typosquatAudit];

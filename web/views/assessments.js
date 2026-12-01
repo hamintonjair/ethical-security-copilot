@@ -152,10 +152,12 @@ export async function assessmentForm(ctx, { initial, submitText, onSave }) {
   const accRow = (a) => { const row = h("div", { class: "listrow two", "data-kind": "acc" }, text("label", a?.label ?? "", { placeholder: "Etiqueta, p. ej. usuario normal", required: true }), text("secretRef", a?.secretRef ?? "", { placeholder: "Nombre del secreto en tu gestor", required: true })); row.append(rm(row)); return row; };
   (i.testAccounts ?? []).forEach((a) => accBox.append(accRow(a)));
 
+  const REAL_DEFAULTS = ["config_audit", "http_header_audit", "tls_audit", "cookie_audit", "cors_audit", "http_methods_audit", "dns_email_audit", "exposed_files_audit", "typosquat_audit", "tcp_port_check"];
   const modeBox = h("div", { class: "checks" }, [["passive", "Pasivo", "Analiza datos que tú aportas. No usa la red."], ["lab", "Laboratorio", "Solo localhost y la red Docker del laboratorio."], ["active", "Activo controlado", "Contra sistemas reales; cada plan exige tu aprobación."]]
-    .map(([v, l, d]) => h("label", {}, h("input", { type: "checkbox", name: "mode", value: v, checked: (i.allowedModes ?? ["passive", "lab"]).includes(v) }), h("span", {}, h("strong", {}, l), h("br"), h("span", { class: "hint" }, d)))));
-  const modBox = h("div", { class: "checks" }, mods.map((m) => h("label", {}, h("input", { type: "checkbox", name: "module", value: m.id, checked: (i.allowedModules ?? ["config_audit"]).includes(m.id) }),
+    .map(([v, l, d]) => h("label", {}, h("input", { type: "checkbox", name: "mode", value: v, checked: (i.allowedModes ?? ["passive", "active"]).includes(v) }), h("span", {}, h("strong", {}, l), h("br"), h("span", { class: "hint" }, d)))));
+  const modBox = h("div", { class: "checks" }, mods.map((m) => h("label", {}, h("input", { type: "checkbox", name: "module", value: m.id, checked: (i.allowedModules ?? REAL_DEFAULTS).includes(m.id) }),
     h("span", {}, h("strong", {}, m.title), m.changesState ? h("span", { class: "hint" }, " · cambia estado") : null, h("br"), h("span", { class: "hint" }, m.description)))));
+  const setModulesPreset = (ids) => { modBox.querySelectorAll('input[name="module"]').forEach((cb) => { cb.checked = ids.includes(cb.value); }); };
 
   const errBox = h("div", { role: "alert" });
   const btn = h("button", { type: "submit", class: "btn primary" }, submitText);
@@ -199,7 +201,12 @@ export async function assessmentForm(ctx, { initial, submitText, onSave }) {
       field("Tope de peticiones (opcional)", text("total", W.maxTotalRequests ?? "", { type: "number" })),
       field("Horario permitido desde (opcional)", text("hFrom", W.allowedHours?.from ?? "", { placeholder: "09:00" })), field("hasta", text("hTo", W.allowedHours?.to ?? "", { placeholder: "17:00" })),
       field("Zona horaria del horario", text("tz", W.allowedHours?.tz ?? "America/Bogota")))),
-    h("fieldset", {}, h("legend", {}, "Módulos permitidos"), h("div", { class: "field" }, modBox)),
+    h("fieldset", {}, h("legend", {}, "Módulos permitidos"),
+      h("div", { class: "row", style: "margin-bottom:10px" },
+        h("button", { type: "button", class: "btn small", onclick: () => setModulesPreset(REAL_DEFAULTS) }, "Todos los módulos reales (Web + Correo + TLS + DNS)"),
+        h("button", { type: "button", class: "btn small", onclick: () => setModulesPreset(["config_audit"]) }, "Solo análisis pasivo")
+      ),
+      h("div", { class: "field" }, modBox)),
     h("fieldset", {}, h("legend", {}, "Cuentas de prueba (opcional)"), h("p", { class: "hint field" }, "Escribe solo el nombre con el que guardas cada credencial en tu gestor de secretos. Nunca la contraseña."), accBox,
       h("button", { type: "button", class: "btn small", onclick: () => accBox.append(accRow()) }, "Añadir cuenta"), h("div", { class: "field" })),
     errBox, h("div", { class: "row" }, btn, h("a", { class: "btn", href: i.id ? `#/evaluaciones/${i.id}` : "#/evaluaciones" }, "Cancelar")));

@@ -24,7 +24,7 @@ const CONFIRM = {
   halted: "La evaluación quedará detenida y no se podrá reanudar: habrá que crear una nueva versión de la autorización.",
   closed: "Una evaluación cerrada ya no admite cambios.",
 };
-const TABS = [["resumen", "Resumen"], ["ciclo", "Ciclo de vida"], ["planes", "Planes"], ["hallazgos", "Hallazgos"], ["cadena", "Cadena de suministro"], ["informe", "Informe"]];
+const TABS = [["resumen", "Resumen"], ["ciclo", "Ciclo de vida"], ["ejecutar", "Ejecutar escaneos"], ["planes", "Planes"], ["hallazgos", "Hallazgos"], ["cadena", "Cadena de suministro"], ["informe", "Informe"]];
 const MANIFEST_KINDS = [
   ["npm_package_lock", "npm — package-lock.json"],
   ["npm_package_json", "npm — package.json"],
@@ -40,7 +40,8 @@ export async function assessmentView(ctx, id, tab = "resumen") {
   if (tab === "version") return versionView(ctx, d);
   const names = new Map([[id, d.name]]);
 
-  const body = ({ resumen: () => summary(d), ciclo: () => lifecycle(ctx, d, reload), planes: () => panel(null, plansTable(d.plans, { canDecide: ctx.can("decidePlan"), nameOf: (x) => names.get(x), reload })),
+  const allMods = await getModules();
+  const body = ({ resumen: () => summary(d), ciclo: () => lifecycle(ctx, d, reload), ejecutar: () => scanTab(ctx, d, allMods, reload), planes: () => panel(null, plansTable(d.plans, { canDecide: ctx.can("decidePlan"), nameOf: (x) => names.get(x), reload })),
     hallazgos: () => findingsTab(ctx, d, reload), cadena: () => supplyChainTab(ctx, d, reload), informe: () => reportTab(ctx, d) }[tab] ?? (() => summary(d)))();
   const tabCount = { planes: d.plans.filter((p) => p.status === "pending_approval").length, hallazgos: d.findings.length };
 
@@ -95,8 +96,219 @@ function lifecycle(ctx, d, reload) {
       h("p", { class: "hint" }, "Los pasos de ejecución, verificación, triaje e informe avanzan solos cuando hay ejecuciones y al cerrar el informe."))),
     ctx.can("advance") ? panel("Acciones", h("div", { class: "body row" },
       actions.map((a, i) => h("button", { class: `btn ${a[2] ? "danger" : i === 0 ? "primary" : ""}`, onclick: () => act(a) }, a[1])),
+      ["approved", "executing", "verifying", "triage"].includes(d.state) ? h("a", { class: "btn primary", href: `#/evaluaciones/${d.id}/ejecutar` }, "Ir a Ejecutar escaneos →") : null,
       d.state !== "closed" ? h("a", { class: "btn", href: `#/evaluaciones/${d.id}/version` }, "Nueva versión del alcance") : null,
       !actions.length && d.state === "closed" ? h("span", { class: "muted" }, "No hay acciones disponibles.") : null)) : null);
+}
+
+/* ---------- Ejecutar escaneos reales (con aprobación humana integrada) ---------- */
+function moduleAcceptsTarget(modId, target) {
+  if (modId === "config_audit") return true;
+  if (["http_header_audit", "cookie_audit", "cors_audit", "http_methods_audit", "exposed_files_audit", "lab_write_probe"].includes(modId)) return target.type === "url";
+  if (["dns_email_audit", "typosquat_audit"].includes(modId)) return target.type === "domain" || target.type === "url";
+  if (["tls_audit", "tcp_port_check"].includes(modId)) return target.type !== "cidr";
+  return true;
+}
+
+function scanTab(ctx, d, allMods, reload) {
+  const canRun = ctx.can("decidePlan"); // authorizer u operator
+  const ready = ["approved", "executing", "verifying", "triage"].includes(d.state);
+  if (!ready) {
+    return panel("Ejecución de escaneos reales", h("div", { class: "body stack" },
+      h("p", {}, `Esta evaluación está en estado «${STATE[d.state] ?? d.state}». Para ejecutar pruebas reales primero debes aprobarla en el Ciclo de vida.`),
+      h("div", { class: "row" }, h("a", { class: "btn primary", href: `#/evaluaciones/${d.id}/ciclo` }, "Ir al Ciclo de vida para aprobar"))));
+  }
+  if (!canRun) {
+    return panel("Ejecución de escaneos reales", h("div", { class: "body" },
+      h("p", { class: "muted" }, "Solo un autorizador u operador puede lanzar escaneos reales desde la consola.")));
+  }
+
+  const allowedMeta = allMods.filter((m) => (d.allowedModules ?? []).includes(m.id));
+  const targetBoxes = d.scope.map((t) => {
+    const cb = h("input", { type: "checkbox", checked: true });
+    return { t, cb, node: h("label", {}, cb, ` ${TARGET_TYPE[t.type] ?? t.type}: `, h("span", { class: "mono" }, targetText(t))) };
+  });
+  const modSel = h("select", {}, allowedMeta.map((m) => h("option", { value: m.id }, `${m.title} (${m.id})`)));
+  const modeSel = h("select", {}, (d.allowedModes ?? ["active"]).map((m) => h("option", { value: m, selected: m === "active" }, MODE[m] ?? m)));
+  const descEl = h("p", { class: "hint" }, "");
+  const portsInput = h("input", { type: "text", value: "80,443,22,21,25,3306,5432,8080,8443", placeholder: "80,443,22" });
+  const portsField = h("div", { class: "field", hidden: true }, h("label", {}, "Puertos TCP a comprobar (máx. 32)"), portsInput);
+  const cfgInput = h("textarea", { rows: 6, placeholder: "Pega aquí nginx.conf, sshd_config o configuración a auditar sin red…" });
+  const cfgField = h("div", { class: "field", hidden: true }, h("label", {}, "Contenido de configuración (solo para config_audit)"), cfgInput);
+
+  const syncModUi = () => {
+    const cur = allowedMeta.find((m) => m.id === modSel.value);
+    descEl.textContent = cur ? cur.description : "";
+    portsField.hidden = modSel.value !== "tcp_port_check";
+    cfgField.hidden = modSel.value !== "config_audit";
+    if (cur && !cur.modes.includes(modeSel.value)) {
+      const compat = cur.modes.find((x) => (d.allowedModes ?? []).includes(x));
+      if (compat) modeSel.value = compat;
+    }
+  };
+  modSel.addEventListener("change", syncModUi);
+  syncModUi();
+
+  const statusBox = h("div", { class: "stack" });
+  const resultsBox = h("div", { class: "stack" });
+  const findingBox = h("div", {});
+
+  const renderScanOutput = (runs) => {
+    const allSuggestions = runs.flatMap((x) => (x.suggestions ?? []).map((s) => ({ ...s, moduleId: x.moduleId })));
+    resultsBox.replaceChildren(
+      panel(`Resultados reales (${runs.length} módulo(s) · ${allSuggestions.length} hallazgo(s) sugerido(s))`, h("div", { class: "body stack" },
+        allSuggestions.length
+          ? h("div", { class: "stack" },
+              h("h3", {}, "Vulnerabilidades / hallazgos detectados"),
+              ...allSuggestions.map((s) =>
+                h("div", { class: "finding" },
+                  h("div", { class: "row" },
+                    seal(SEVERITY[s.severity] ?? s.severity, SEV_TONE[s.severity] ?? ""),
+                    h("strong", { class: "grow" }, s.title),
+                    h("span", { class: "mono muted" }, s.asset),
+                    h("button", {
+                      type: "button",
+                      class: "btn small primary",
+                      onclick: () => {
+                        findingBox.replaceChildren(findingForm(d, () => reload(), {
+                          title: s.title,
+                          asset: s.asset,
+                          facts: `Detectado por módulo ${s.moduleId}: ${s.detail}`,
+                          impact: "Confirmar impacto real sobre la aplicación o servicio evaluado.",
+                          reco: "Aplicar la corrección de endurecimiento recomendada y volver a ejecutar el módulo para verificar.",
+                        }));
+                        findingBox.scrollIntoView({ block: "start" });
+                      },
+                    }, "Registrar hallazgo")
+                  ),
+                  h("p", { class: "muted", style: "margin-top:6px" }, s.detail)
+                )
+              )
+            )
+          : h("p", { class: "muted" }, "No se detectaron vulnerabilidades en los módulos ejecutados."),
+        ...runs.map((run) =>
+          h("details", { open: runs.length === 1 },
+            h("summary", {}, `${run.title} (${run.status}) — ${run.facts?.length ?? 0} hecho(s)${run.denials?.length ? ` · ${run.denials.length} denegación(es)` : ""}`),
+            run.facts?.length ? h("ul", {}, run.facts.map((f) => h("li", {}, f))) : null,
+            run.denials?.length ? h("pre", { class: "report" }, JSON.stringify(run.denials, null, 2)) : null
+          )
+        )
+      ))
+    );
+  };
+
+  const executeOne = async (modId, mode, targets, params, autoApprove) => {
+    let r = await api("POST", `/api/assessments/${d.id}/scan`, { moduleId: modId, mode, targets, params });
+    if (r.status === "pending_approval") {
+      if (!autoApprove) return r;
+      const app = await api("POST", `/api/plans/${r.planId}/approve`, {});
+      r = await api("POST", `/api/assessments/${d.id}/scan`, { moduleId: modId, mode, targets, params, planId: r.planId, approvalToken: app.approvalToken });
+    }
+    return r;
+  };
+
+  const runSingle = async (btn) => {
+    const targets = targetBoxes.filter((b) => b.cb.checked).map((b) => b.t);
+    if (!targets.length) return toast("Selecciona al menos un objetivo del alcance.", true);
+    const modId = modSel.value, mode = modeSel.value;
+    const params = modId === "tcp_port_check" ? { ports: portsInput.value.trim() || "80,443" } : modId === "config_audit" ? { content: cfgInput.value } : {};
+    btn.disabled = true;
+    statusBox.replaceChildren(h("p", { class: "muted" }, `Ejecutando ${modId} en modo ${MODE[mode] ?? mode}…`));
+    try {
+      const r = await executeOne(modId, mode, targets, params, false);
+      if (r.status === "pending_approval") {
+        statusBox.replaceChildren(panel("Plan pendiente de aprobación humana", h("div", { class: "body stack" },
+          h("p", {}, `El módulo «${modId}» en modo ${MODE[mode] ?? mode} requiere tu aprobación explícita antes de tocar el objetivo real.`),
+          h("div", { class: "row" },
+            h("button", {
+              type: "button",
+              class: "btn primary",
+              onclick: async (e) => {
+                e.currentTarget.disabled = true;
+                const ok = await confirmDialog({
+                  title: `Aprobar y ejecutar ${modId}`,
+                  confirm: "Aprobar y ejecutar ahora",
+                  body: h("p", {}, `Se generará un token de aprobación de un solo uso y se ejecutará «${modId}» sobre ${targets.length} objetivo(s) autorizado(s).`),
+                });
+                if (!ok) { e.currentTarget.disabled = false; return; }
+                statusBox.replaceChildren(h("p", { class: "muted" }, `Aprobando plan y ejecutando ${modId} en vivo…`));
+                try {
+                  const app = await api("POST", `/api/plans/${r.planId}/approve`, {});
+                  const done = await api("POST", `/api/assessments/${d.id}/scan`, { moduleId: modId, mode, targets, params, planId: r.planId, approvalToken: app.approvalToken });
+                  const title = allowedMeta.find((m) => m.id === modId)?.title ?? modId;
+                  statusBox.replaceChildren();
+                  renderScanOutput([{ moduleId: modId, title, ...done }]);
+                  toast(`Escaneo terminado: ${done.facts?.length ?? 0} hechos, ${done.suggestions?.length ?? 0} sugerencias.`);
+                } catch (ex) { statusBox.replaceChildren(h("p", { class: "err" }, ex.message)); }
+              },
+            }, "Aprobar plan y ejecutar ahora"),
+            h("a", { class: "btn", href: `#/evaluaciones/${d.id}/planes` }, "Ver en pestaña Planes")
+          ))));
+      } else {
+        const title = allowedMeta.find((m) => m.id === modId)?.title ?? modId;
+        statusBox.replaceChildren();
+        renderScanOutput([{ moduleId: modId, title, ...r }]);
+        toast(`Escaneo terminado: ${r.facts?.length ?? 0} hechos, ${r.suggestions?.length ?? 0} sugerencias.`);
+      }
+    } catch (ex) {
+      statusBox.replaceChildren(h("p", { class: "err" }, ex.message));
+    } finally { btn.disabled = false; }
+  };
+
+  const runFullSuite = async (btn) => {
+    const targets = targetBoxes.filter((b) => b.cb.checked).map((b) => b.t);
+    if (!targets.length) return toast("Selecciona al menos un objetivo del alcance.", true);
+    const runnable = allowedMeta.filter((m) => !m.changesState && m.id !== "config_audit" && m.modes.includes("active") && (d.allowedModes ?? []).includes("active") && targets.some((t) => moduleAcceptsTarget(m.id, t)));
+    if (!runnable.length) return toast("No hay módulos activos compatibles con los objetivos seleccionados (asegúrate de tener modo Activo y objetivos URL/Dominio).", true);
+    const ok = await confirmDialog({
+      title: `Confirmar auditoría real completa (${runnable.length} módulos)`,
+      confirm: `Aprobar y ejecutar ${runnable.length} módulos`,
+      body: h("div", { class: "stack" },
+        h("p", {}, "Se aprobará y ejecutará cada módulo de solo lectura sobre los objetivos autorizados, dejando rastro en la auditoría encadenada:"),
+        h("ul", {}, runnable.map((m) => h("li", {}, h("strong", {}, m.title), ` (${m.id})`)))
+      ),
+    });
+    if (!ok) return;
+    btn.disabled = true;
+    const runs = [];
+    for (let i = 0; i < runnable.length; i++) {
+      const m = runnable[i];
+      const compatTargets = targets.filter((t) => moduleAcceptsTarget(m.id, t));
+      statusBox.replaceChildren(h("p", { class: "muted" }, `Ejecutando auditoría real (${i + 1}/${runnable.length}): ${m.title}…`));
+      try {
+        const params = m.id === "tcp_port_check" ? { ports: portsInput.value.trim() || "80,443,22,25,3306,5432,8080" } : {};
+        const r = await executeOne(m.id, "active", compatTargets, params, true);
+        runs.push({ moduleId: m.id, title: m.title, ...r });
+      } catch (ex) {
+        runs.push({ moduleId: m.id, title: m.title, status: "error", facts: [], suggestions: [], denials: [{ error: ex.message }] });
+      }
+      renderScanOutput(runs);
+    }
+    statusBox.replaceChildren();
+    toast(`Auditoría completa finalizada (${runs.length} módulos).`);
+    btn.disabled = false;
+  };
+
+  return h("div", { class: "stack" },
+    panel("Ejecutar escaneos reales contra el alcance autorizado", h("div", { class: "body stack" },
+      h("p", { class: "muted" }, "Ejecuta módulos reales de auditoría (TLS, cabeceras HTTP, cookies, CORS, métodos HTTP, SPF/DKIM/DMARC, archivos expuestos, puertos TCP y typosquatting) respetando estrictamente la ventana, el ritmo y la aprobación humana."),
+      h("div", { class: "field" }, h("label", {}, "Objetivos a evaluar"), h("div", { class: "checks" }, targetBoxes.map((b) => b.node))),
+      h("div", { class: "cols" },
+        h("div", { class: "field" }, h("label", {}, "Módulo"), modSel),
+        h("div", { class: "field" }, h("label", {}, "Modo"), modeSel)
+      ),
+      descEl,
+      portsField,
+      cfgField,
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "btn primary", onclick: (e) => runSingle(e.currentTarget) }, "Ejecutar módulo seleccionado"),
+        h("button", { type: "button", class: "btn", onclick: (e) => runFullSuite(e.currentTarget) }, "Auditoría completa (todos los módulos reales)")
+      )
+    )),
+    statusBox,
+    resultsBox,
+    findingBox
+  );
 }
 
 async function versionView(ctx, d) {

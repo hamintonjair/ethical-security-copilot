@@ -63,6 +63,7 @@ const MODULE_LABELS: Record<string, { title: string; description: string }> = {
   http_methods_audit: { title: "Métodos HTTP", description: "Lee los métodos que anuncia el servidor y si TRACE está activo. No envía PUT ni DELETE." },
   dns_email_audit: { title: "DNS y correo (SPF, DKIM, DMARC)", description: "Consulta registros públicos para ver si el dominio se puede suplantar por correo. Solo activo." },
   exposed_files_audit: { title: "Archivos expuestos", description: "Busca 13 rutas sensibles conocidas (.git, .env, copias). Reconoce la firma del archivo sin guardar su contenido." },
+  typosquat_audit: { title: "Dominios clonados (Typosquatting)", description: "Detecta variantes de suplantación de tu dominio activas en DNS y con correo MX (riesgo de phishing)." },
   lab_write_probe: { title: "Escritura de laboratorio", description: "Envía un POST inofensivo con marcador. Cambia estado: exige aprobación." },
 };
 
