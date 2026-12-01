@@ -440,21 +440,25 @@ export async function runAssessmentAssistant(opts: {
   const rec = await store.getAssessment(assessmentId);
   if (!rec || !rec.signatureValid) return { error: "NO_ACTIVE_ASSESSMENT", message: "La evaluación no existe o su firma no es válida." };
   const findings = await store.listFindings(assessmentId);
+  const plans = (await store.listPlans({ assessmentId })).filter(p => p.status === "approved" || p.status === "pending_approval");
 
   const findingsSummary = findings.length
     ? findings.map((f, i) => `${i + 1}. [${f.data.severity}/${f.data.triage}] ${f.data.title} — activo: ${f.data.asset} (CVSS ${f.data.cvssScore})`).join("\n")
     : "Sin hallazgos registrados todavía.";
+  const plansSummary = plans.length
+    ? plans.map(p => `- planId: ${p.id} | estado: ${p.status} | moduleId: ${p.moduleId} | mode: ${p.mode} | targets: ${JSON.stringify(p.targets)}`).join("\n")
+    : "Sin planes pendientes ni aprobados.";
   const system = `Eres el asistente de IA del módulo de Evaluaciones de "Ethical Security Copilot", dentro de la propia plataforma (no por MCP). ` +
     `Actúas con EXACTAMENTE los mismos permisos que el rol "agent" ya tiene por MCP: puedes validar alcance, lanzar módulos, detener todo con el kill switch, ` +
     `analizar cadena de suministro, registrar hallazgos y generar el informe — nunca abres ni cierras la evaluación ni apruebas un plan tú mismo; eso siempre lo decide un humano. ` +
     `"Cerrar el paso, no contraatacar": jamás propongas ni realices nada contra sistemas fuera del alcance autorizado. ` +
     `IMPORTANTE sobre scan_initiate: SOLO llámala cuando el humano te pida explícitamente en el chat que ejecutes ese módulo contra esos targets — nunca por iniciativa propia ni como parte de una exploración. ` +
     `En modo activo, o si el módulo cambia estado, la primera llamada no ejecuta nada: te devuelve un plan "pending_approval" que un humano (operator) debe aprobar aparte con un token de un solo uso; ` +
-    `dile eso al humano y espera — solo vuelves a llamar a scan_initiate con planId y approvalToken si el humano te los entrega después de aprobar el plan por su cuenta. ` +
+    `dile eso al humano y espera — solo vuelves a llamar a scan_initiate con planId y approvalToken si el humano te los entrega después de aprobar el plan por su cuenta. Si el humano te entrega un approvalToken sin repetir el planId/moduleId/mode/targets y abajo figura un plan en estado "approved", usa directamente los datos de ese plan aprobado para llamar a scan_initiate. ` +
     `IMPORTANTE sobre scan_stop: úsala si el humano lo pide o ante cualquier señal de que algo salió mal; después de usarla, solo un authorizer humano puede liberar el kill switch. ` +
     `Separa siempre hechos observados (lo que se vio) de hipótesis de riesgo (lo que podría pasar, sin verificar). ` +
     `La severidad debe corresponder a la banda CVSS (info 0, baja 0,1–3,9, media 4–6,9, alta 7–8,9, crítica 9–10). Responde siempre en español, de forma clara y profesional.\n\n` +
-    `Evaluación: ${rec.a.name} — organización: ${rec.a.authorizer.organization}\nEstado: ${rec.a.state}\nAlcance: ${rec.a.scope.map(s => s.value).join(", ")}\n\nHallazgos actuales:\n${findingsSummary}`;
+    `Evaluación: ${rec.a.name} — organización: ${rec.a.authorizer.organization}\nEstado: ${rec.a.state}\nAlcance: ${rec.a.scope.map(s => JSON.stringify(s)).join(", ")}\n\nPlanes pendientes/aprobados:\n${plansSummary}\n\nHallazgos actuales:\n${findingsSummary}`;
 
   const policy = opts.policy ?? new PolicyEngine(store, { manifests: new Map([...modules].map(([k, m]) => [k, m.manifest])) });
   const gateway = opts.gateway ?? new Gateway(policy);
