@@ -1,6 +1,11 @@
 import { h, api, panel, empty, seal, fmtDate, toast, formDialog, confirmDialog, ROLE } from "../lib.js";
 
-const ROLE_HELP = { authorizer: "Define el alcance, aprueba planes y gestiona usuarios.", operator: "Activa el kill switch y consulta.", analyst: "Registra hallazgos y genera informes.", auditor: "Solo lectura, con acceso a la auditoría." };
+const ROLE_HELP = {
+  authorizer: "Crea evaluaciones, aprueba planes, abre/cierra incidentes y gestiona usuarios.",
+  operator: "Abre/cierra incidentes, aprueba planes y activa el kill switch.",
+  analyst: "Trabaja en evaluaciones e incidentes ya creados (hallazgos, evidencia, postura e informes).",
+  auditor: "Solo lectura en evaluaciones/incidentes y acceso al registro de auditoría.",
+};
 const PW_HINT = "Mínimo 12 caracteres. La persona deberá cambiarla al entrar.";
 
 export async function usersView(ctx) {
@@ -59,7 +64,23 @@ export async function usersView(ctx) {
       h("button", { class: "btn small", onclick: () => reset(u) }, "Restablecer contraseña"),
       isLocked(u) ? h("button", { class: "btn small", onclick: () => unlock(u) }, "Desbloquear") : null,
       u.id !== ctx.me.user.id ? h("button", { class: `btn small ${u.disabled ? "" : "danger"}`, onclick: () => toggle(u) }, u.disabled ? "Habilitar" : "Deshabilitar") : null))));
+  const guidePanel = panel("Guía de roles y organización", h("div", { class: "body stack" },
+    h("div", {},
+      h("strong", {}, "Funciones por rol"),
+      h("ul", {},
+        h("li", {}, h("strong", {}, "Autorizador: "), ROLE_HELP.authorizer),
+        h("li", {}, h("strong", {}, "Operador: "), ROLE_HELP.operator),
+        h("li", {}, h("strong", {}, "Analista: "), ROLE_HELP.analyst),
+        h("li", {}, h("strong", {}, "Auditor: "), ROLE_HELP.auditor))),
+    h("div", {},
+      h("strong", {}, "Cómo funciona la organización (aislamiento por cliente)"),
+      h("ul", {},
+        h("li", {}, h("strong", {}, "Global (vacío): "), "Ve y administra todos los clientes, la configuración global (IA, alertas, Cloudflare WAF, fuentes) y la auditoría completa."),
+        h("li", {}, h("strong", {}, "Nombre de empresa (ej. jojama): "), "Escribe el nombre real del cliente. Ese usuario solo verá evaluaciones, incidentes, auditorías de postura y usuarios de esa misma empresa."),
+        h("li", {}, h("strong", {}, "Autorizador de cliente: "), "Si un usuario tiene organización asignada y rol Autorizador, puede crear y administrar usuarios únicamente dentro de su propia empresa.")))));
+
   return { crumb: "Usuarios", title: "Usuarios", node: h("div", { class: "stack" },
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Usuarios"), h("p", {}, isGlobal ? "Quién puede entrar a la consola y qué puede hacer." : `Usuarios de tu organización (${ctx.me.user.organization}).`)), h("button", { class: "btn primary", onclick: create }, "Nuevo usuario")),
-    panel(null, users.length ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Usuario", "Organización", "Rol", "Estado", "Último acceso", ""].map((t) => h("th", {}, t)))), h("tbody", {}, rows))) : empty("Sin usuarios", "Crea el primero."))) };
+    panel(null, users.length ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Usuario", "Organización", "Rol", "Estado", "Último acceso", ""].map((t) => h("th", {}, t)))), h("tbody", {}, rows))) : empty("Sin usuarios", "Crea el primero.")),
+    guidePanel) };
 }
