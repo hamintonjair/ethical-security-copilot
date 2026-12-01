@@ -656,6 +656,28 @@ export async function incidentView(ctx, id) {
     } catch (e) { intelBox.replaceChildren(h("p", { class: "err" }, e.message)); }
     finally { btn.disabled = false; }
   };
+  const applyCloudflareBlock = async (btn) => {
+    const ok = await confirmDialog({
+      title: "Confirmar bloqueo real en Cloudflare WAF",
+      confirm: `Bloquear ${allIps.length} IP(s) en Cloudflare`,
+      danger: true,
+      body: h("div", { class: "stack" },
+        h("p", {}, "Esta acción aplicará reglas reales de bloqueo (IP Access Rules: block) en tu zona de Cloudflare para las siguientes IPs públicas:"),
+        h("pre", { class: "report" }, allIps.join("\n")),
+        h("p", { class: "muted" }, "Cada bloqueo quedará registrado automáticamente en la Bitácora de Acciones con el ID de regla de Cloudflare y en la cadena de auditoría.")
+      ),
+    });
+    if (!ok) return;
+    btn.disabled = true;
+    try {
+      const r = await api("POST", `/api/incidents/${id}/cloudflare-block`, { ips: allIps, confirmed: true });
+      const okCount = r.results.filter((x) => x.ok).length;
+      const failCount = r.results.length - okCount;
+      toast(`Cloudflare (${r.zoneName}): ${okCount} IP(s) bloqueada(s)${failCount ? `, ${failCount} con error` : ""}.`, failCount > 0 && okCount === 0);
+      reload();
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
+
   const buildContain = async () => {
     try {
       const targets = (d.containmentTargets ?? []).length ? d.containmentTargets : "all";
@@ -840,6 +862,9 @@ export async function incidentView(ctx, id) {
         : "Sin herramientas marcadas: se generará para todas (firewall, nginx, Cloudflare, DNS, filtro de correo y teléfonos)."),
       h("div", { class: "row" },
         h("button", { class: "btn primary", disabled: !hasAnyContainIoc, onclick: buildContain }, "Generar reglas de bloqueo"),
+        !closed && ctx.can("openIncident") && ctx.cloudflareEnabled && allIps.length
+          ? h("button", { class: "btn solid-danger", onclick: (e) => applyCloudflareBlock(e.currentTarget) }, `Aplicar bloqueo en Cloudflare WAF (${allIps.length} IP)`)
+          : null,
         h("button", { class: "btn", disabled: !allIps.length && !allDomains.length && !allUrls.length, onclick: (e) => runIntel(e.currentTarget) }, "Enriquecer IOCs en vivo (URLhaus / RDAP)")
       ),
       intelBox,

@@ -177,9 +177,63 @@ curl -sS -X POST "$ESC_URL" -H "Content-Type: application/json" -H "X-ESC-Timest
     message, list, h("h3", {}, "Eventos recibidos"), events));
 }
 
+function cloudflarePanel(initial) {
+  let cf = initial;
+  const enabled = h("input", { type: "checkbox", checked: cf.enabled });
+  const zoneId = h("input", { type: "text", value: cf.zoneId ?? "", placeholder: "Ej. 023e105f4ecef8ad9ca31a8372d0c353", autocomplete: "off" });
+  const apiToken = h("input", { type: "password", name: "cf-api-token", autocomplete: "new-password", placeholder: cf.hasToken ? `Guardado (termina en …${cf.tokenLast4})` : "API Token con permiso Zone:Firewall Services:Edit" });
+  const status = h("p", { class: "muted" }, cf.hasToken ? `Token guardado (…${cf.tokenLast4})${cf.zoneName ? ` · Zona: ${cf.zoneName}` : ""}.` : "Sin token guardado todavía.");
+  const err = h("p", { class: "err", hidden: true, role: "alert" });
+  const testOut = h("p", {});
+  let verifiedZoneName = cf.zoneName ?? "";
+
+  const fieldsBox = h("div", { class: "stack" },
+    h("div", { class: "field" }, h("label", {}, "Zone ID de Cloudflare"), zoneId, h("span", { class: "hint" }, "Lo encuentras en el panel de Cloudflare → Overview → barra derecha (API → Zone ID).")),
+    h("div", { class: "field" }, h("label", {}, "API Token de Cloudflare"), apiToken, h("span", { class: "hint" }, "Crea un token con permiso únicamente de Zone → Firewall Services → Edit. Se cifra con AES-256-GCM y nunca se devuelve.")));
+  const toggleFields = () => { fieldsBox.hidden = !enabled.checked; };
+  enabled.addEventListener("change", toggleFields);
+  toggleFields();
+
+  const save = async () => {
+    err.hidden = true;
+    try {
+      cf = await api("POST", "/api/cloudflare/config", {
+        enabled: enabled.checked,
+        zoneId: zoneId.value.trim(),
+        zoneName: verifiedZoneName || undefined,
+        apiToken: apiToken.value.trim() || undefined,
+      });
+      apiToken.value = "";
+      apiToken.placeholder = cf.hasToken ? `Guardado (termina en …${cf.tokenLast4})` : "API Token";
+      status.textContent = cf.hasToken ? `Token guardado (…${cf.tokenLast4})${cf.zoneName ? ` · Zona: ${cf.zoneName}` : ""}.` : "Sin token guardado todavía.";
+      toast("Configuración de Cloudflare WAF guardada.");
+    } catch (e) { err.textContent = e.issues?.map((i) => i.message).join(" ") || e.message; err.hidden = false; }
+  };
+
+  const test = async () => {
+    testOut.textContent = "Verificando zona en Cloudflare…"; testOut.className = "muted";
+    try {
+      const r = await api("POST", "/api/cloudflare/test", { zoneId: zoneId.value.trim(), apiToken: apiToken.value.trim() || undefined });
+      if (r.ok && r.zoneName) verifiedZoneName = r.zoneName;
+      testOut.textContent = r.ok ? `✓ ${r.message}` : `✗ ${r.message}`;
+      testOut.className = r.ok ? "" : "err";
+    } catch (e) { testOut.textContent = `✗ ${e.issues?.map((i) => i.message).join(" ") || e.message}`; testOut.className = "err"; }
+  };
+
+  return panel("Bloqueo directo en Cloudflare WAF (con aprobación humana)", h("div", { class: "body stack" },
+    h("p", { class: "muted" }, "Permite que un autorizador u operador bloquee IPs atacantes en Cloudflare con 1 clic desde un incidente, siempre tras confirmación explícita. La IA nunca puede ejecutar este bloqueo por su cuenta."),
+    h("div", { class: "field" }, h("label", {}, enabled, " Activar bloqueo directo en Cloudflare WAF")),
+    fieldsBox,
+    status, err,
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", onclick: save }, "Guardar"),
+      h("button", { class: "btn", type: "button", onclick: test }, "Probar conexión con Cloudflare")),
+    testOut));
+}
+
 export async function aiConfigView(ctx) {
-  let cfg, acfg, integrations;
-  try { [cfg, acfg, integrations] = await Promise.all([api("GET", "/api/ai/config"), api("GET", "/api/alerts/config"), api("GET", "/api/integrations")]); } catch (e) { return { crumb: "Configuración", node: errorBox(e) }; }
+  let cfg, acfg, cfcfg, integrations;
+  try { [cfg, acfg, cfcfg, integrations] = await Promise.all([api("GET", "/api/ai/config"), api("GET", "/api/alerts/config"), api("GET", "/api/cloudflare/config"), api("GET", "/api/integrations")]); } catch (e) { return { crumb: "Configuración", node: errorBox(e) }; }
 
   const enabled = h("input", { type: "checkbox", checked: cfg.enabled });
   const provider = h("select", {}, PROVIDERS.map(([v, l]) => h("option", { value: v, selected: v === cfg.provider }, l)));
@@ -276,6 +330,6 @@ export async function aiConfigView(ctx) {
       status, err,
       h("div", { class: "row" }, h("button", { class: "btn primary", onclick: save }, "Guardar"), h("button", { class: "btn", type: "button", onclick: test }, "Probar conexión")),
       testOut)),
-    alertsPanel(ctx, acfg), integrationsPanel(integrations)) };
+    alertsPanel(ctx, acfg), cloudflarePanel(cfcfg), integrationsPanel(integrations)) };
 }
 

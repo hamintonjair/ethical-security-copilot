@@ -26,6 +26,8 @@ const ACTIONS = {
   "incident:status": "Estado de incidente actualizado",
   "alert:sent": "Alerta webhook enviada",
   "alert:failed": "Fallo al enviar alerta webhook",
+  "cloudflare:config_updated": "Configuración de Cloudflare WAF actualizada",
+  "cloudflare:ip_blocked": "IP(s) bloqueadas en Cloudflare WAF",
 };
 export function actionLabel(a) {
   if (ACTIONS[a]) return ACTIONS[a];

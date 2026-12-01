@@ -284,6 +284,21 @@ export const AiConfigTestIn = z.object({
   model: z.string().min(1).max(200).optional(),
 });
 
+export const CloudflareConfigIn = z.object({
+  enabled: z.boolean(),
+  zoneId: z.string().trim().max(64).default(""),
+  zoneName: z.string().trim().max(200).optional(),
+  apiToken: z.string().trim().min(10).max(300).optional(),
+}).refine(v => !v.enabled || v.zoneId.length >= 16, { message: "Hace falta un Zone ID válido para activar Cloudflare WAF.", path: ["zoneId"] });
+export const CloudflareTestIn = z.object({
+  zoneId: z.string().trim().min(16).max(64),
+  apiToken: z.string().trim().min(10).max(300).optional(),
+});
+export const CloudflareBlockIn = z.object({
+  ips: z.array(z.string().trim().min(3).max(64)).min(1).max(25),
+  confirmed: z.literal(true, { errorMap: () => ({ message: "Se requiere confirmación humana explícita antes de bloquear en Cloudflare." }) }),
+});
+
 /* ---------- Alertas salientes (webhook) ----------
    Estrictamente informativo: nunca bloquea ni actúa por sí sola, solo avisa cuando aparece un
    hallazgo de severidad alta/crítica o se abre un incidente. Solo un authorizer la configura. */

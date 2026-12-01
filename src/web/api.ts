@@ -13,7 +13,8 @@ import { PolicyEngine } from "../policy.js";
 import { Gateway } from "../gateway.js";
 import { runScanInitiate, runScanStop } from "../scan.js";
 import { OAuth, OAuthError } from "../oauth.js";
-import { IncidentCreateIn, IncidentUpdateIn, IncidentActionCreateIn, IncidentActionUpdateIn, IncidentTemplateKind, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, PreventionCheckIn, TyposquatCheckIn, IocEnrichIn, PostureAuditCreateIn, PostureAuditUpdateIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
+import { IncidentCreateIn, IncidentUpdateIn, IncidentActionCreateIn, IncidentActionUpdateIn, IncidentTemplateKind, IncidentEvidenceIn, IncidentContainIn, IncidentTypesIn, IncidentTargetsIn, PreventionCheckIn, TyposquatCheckIn, IocEnrichIn, PostureAuditCreateIn, PostureAuditUpdateIn, CloudflareConfigIn, CloudflareTestIn, CloudflareBlockIn, AiConfigIn, AiModelsIn, AiAssistIn, AiConfigTestIn, SupplyChainAnalyzeIn, AlertsConfigIn, SecurityIntegrationCreateIn, SecurityIntegrationAttributionIn } from "../schemas.js";
+import { testCloudflareZone, blockIpsInCloudflare } from "../cloudflare.js";
 import { containmentRules, buildIncidentReport, buildActionableTemplate, suggestIncidentTypes, TYPE_GUIDANCE, MAX_EVIDENCE_CHARS } from "../incident.js";
 import { sha256 } from "../crypto.js";
 import { analyzeEvidence, evaluateThreat, PREVENTION_GUIDES } from "../prevention.js";
@@ -122,7 +123,7 @@ export function createApi(ctx: ApiCtx) {
   const mustFind = async (id: string) => { const r = await store.getAssessment(id); if (!r) throw new HttpError(404, "NOT_FOUND", "La evaluación no existe."); return r; };
 
   /* ---------- Cuenta ---------- */
-  route("GET", "/api/me", ALL, async ({ s }) => ({ user: s.user, csrf: s.csrf, killSwitch: await store.killSwitchInfo(), aiEnabled: (await store.getAiConfig()).enabled }));
+  route("GET", "/api/me", ALL, async ({ s }) => ({ user: s.user, csrf: s.csrf, killSwitch: await store.killSwitchInfo(), aiEnabled: (await store.getAiConfig()).enabled, cloudflareEnabled: (await store.getCloudflareConfig()).enabled }));
   route("POST", "/api/logout", ALL, async ({ s, req, res }) => { await auth.logout(s.id); await store.audit({ ...who(s), action: "auth:logout" }); res.setHeader("Set-Cookie", sessionCookie(req, "", 0)); return { ok: true }; });
   route("POST", "/api/password", ALL, async ({ s, body }) => {
     const r = await auth.changePassword(s.user, String(body.current ?? ""), String(body.next ?? ""), s.id);
@@ -547,6 +548,50 @@ export function createApi(ctx: ApiCtx) {
     return { ok: true };
   });
 
+  /* ---------- Cloudflare WAF (bloqueo directo con confirmación humana explícita) ---------- */
+  route("GET", "/api/cloudflare/config", CAN.aiConfig, async () => store.getCloudflareConfig());
+  route("POST", "/api/cloudflare/config", CAN.aiConfig, async ({ s, body }) => {
+    const input = CloudflareConfigIn.parse(body);
+    await store.setCloudflareConfig(input, s.user.username);
+    return store.getCloudflareConfig();
+  });
+  route("POST", "/api/cloudflare/test", CAN.aiConfig, async ({ body }) => {
+    const input = CloudflareTestIn.parse(body);
+    let apiToken = input.apiToken;
+    if (!apiToken) {
+      const saved = await store.getCloudflareSecret();
+      if (!saved) throw new HttpError(400, "NO_TOKEN", "Guarda un API Token de Cloudflare o pégalo para probar la conexión.");
+      apiToken = saved.apiToken;
+    }
+    return testCloudflareZone({ apiToken, zoneId: input.zoneId });
+  });
+  route("POST", "/api/incidents/:id/cloudflare-block", CAN.openIncident, async ({ s, params, body }) => {
+    const input = CloudflareBlockIn.parse(body);
+    const rec = await mustFindIncident(params[0]);
+    if (rec.incident.status === "closed") throw new HttpError(400, "INCIDENT_CLOSED", "No se pueden aplicar bloqueos sobre un incidente cerrado.");
+    const cf = await store.getCloudflareSecret();
+    if (!cf) throw new HttpError(400, "CLOUDFLARE_NOT_CONFIGURED", "Activa y configura Cloudflare WAF en Configuración antes de aplicar bloqueos.");
+    const note = `ESC Incidente ${rec.incident.organization} (${params[0].slice(0, 8)}) — aprobado por ${s.user.username}`;
+    const results = await blockIpsInCloudflare({ apiToken: cf.apiToken, zoneId: cf.zoneId, ips: input.ips, note });
+    const blocked = results.filter((r) => r.ok);
+    for (const r of blocked) {
+      await store.addIncidentAction(params[0], {
+        title: `IP ${r.ip} bloqueada en Cloudflare WAF (${cf.zoneName || cf.zoneId})`,
+        category: "containment",
+        status: "done",
+        ticketRef: r.ruleId ?? "",
+        notes: r.alreadyExists ? "La regla ya existía en Cloudflare." : "Aplicado directamente con confirmación humana.",
+      }, s.user.username, s.user.role as any);
+    }
+    await store.audit({
+      ...who(s),
+      action: "cloudflare:ip_blocked",
+      assessmentId: params[0],
+      payload: { zoneId: cf.zoneId, requested: input.ips.length, blocked: blocked.length, ips: blocked.map((b) => b.ip) },
+    });
+    return { zoneName: cf.zoneName || cf.zoneId, results };
+  });
+
   /* ---------- Integraciones entrantes y correlación ---------- */
   route("GET", "/api/integrations", CAN.integrationsConfig, async () => ({ integrations: await store.listSecurityIntegrations(), events: await store.listSecurityEvents(100) }));
   route("POST", "/api/integrations", CAN.integrationsConfig, async ({ s, body, req }) => {
@@ -625,7 +670,7 @@ export function createApi(ctx: ApiCtx) {
         const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0].trim();
         const r = await auth.login(String(b.username ?? ""), String(b.password ?? ""), { ip, userAgent: String(req.headers["user-agent"] ?? "") });
         if (!r.ok) throw new HttpError(401, "CREDENTIALS", "Usuario o contraseña incorrectos, o la cuenta está bloqueada temporalmente.");
-        return send(res, 200, { user: r.session.user, csrf: r.session.csrf, killSwitch: await store.killSwitchInfo(), aiEnabled: (await store.getAiConfig()).enabled }, { "Set-Cookie": sessionCookie(req, r.token, 8 * 3600) });
+        return send(res, 200, { user: r.session.user, csrf: r.session.csrf, killSwitch: await store.killSwitchInfo(), aiEnabled: (await store.getAiConfig()).enabled, cloudflareEnabled: (await store.getCloudflareConfig()).enabled }, { "Set-Cookie": sessionCookie(req, r.token, 8 * 3600) });
       }
 
       const match = routes.map(r => ({ r, m: r.re.exec(path) })).find(x => x.m && x.r.method === req.method);

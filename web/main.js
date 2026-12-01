@@ -16,7 +16,7 @@ const ctx = { me: null, kill: null };
 const PERM = { kill: ["authorizer", "operator"], release: ["authorizer"], audit: ["authorizer", "operator", "auditor"], users: ["authorizer"], createAssessment: ["authorizer"], advance: ["authorizer"], decidePlan: ["authorizer", "operator"], findings: ["authorizer", "operator", "analyst"], finalize: ["authorizer", "operator", "analyst"], openIncident: ["authorizer", "operator"], incidentWork: ["authorizer", "operator", "analyst"], aiConfig: ["authorizer"] };
 ctx.can = (a) => !!ctx.me && PERM[a].includes(ctx.me.user.role);
 ctx.go = (hash) => { if (location.hash === hash) renderRoute(); else location.hash = hash; };
-ctx.refreshKill = async () => { const r = await api("GET", "/api/me"); ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; paintKill(); };
+ctx.refreshKill = async () => { const r = await api("GET", "/api/me"); ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; ctx.cloudflareEnabled = r.cloudflareEnabled; paintKill(); };
 
 /* ---------- Inicio de sesión ---------- */
 function loginScreen(notice) {
@@ -29,7 +29,7 @@ function loginScreen(notice) {
     e.preventDefault(); btn.disabled = true; err.hidden = true;
     try {
       const r = await api("POST", "/api/login", { username: user.value, password: pass.value });
-      setCsrf(r.csrf); ctx.me = r; ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; shell();
+      setCsrf(r.csrf); ctx.me = r; ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; ctx.cloudflareEnabled = r.cloudflareEnabled; shell();
     } catch (ex) { err.textContent = ex.message; err.hidden = false; pass.value = ""; pass.focus(); }
     finally { btn.disabled = false; }
   } },
@@ -137,6 +137,6 @@ window.addEventListener("hashchange", renderRoute);
 window.addEventListener("esc:unauthenticated", () => { if (ctx.me) { ctx.me = null; setCsrf(""); loginScreen("Tu sesión terminó. Inicia sesión de nuevo."); } });
 
 (async () => {
-  try { const r = await api("GET", "/api/me"); setCsrf(r.csrf); ctx.me = r; ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; shell(); }
+  try { const r = await api("GET", "/api/me"); setCsrf(r.csrf); ctx.me = r; ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; ctx.cloudflareEnabled = r.cloudflareEnabled; shell(); }
   catch { loginScreen(); }
 })();

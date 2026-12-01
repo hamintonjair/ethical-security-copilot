@@ -545,6 +545,42 @@ export class Store {
     return (await this.db.query("select id,data_json from public.findings where assessment_id=$1 order by created_at, id", [assessmentId])).map(r => ({ id: r.id, data: JSON.parse(r.data_json) }));
   }
 
+  /* ---------- Configuración de Cloudflare WAF (bloqueo directo con aprobación humana) ---------- */
+  private cfEncKey() { return createHash("sha256").update(Buffer.concat([this.signingKey, Buffer.from("cf-token-enc-v1")])).digest(); }
+
+  async getCloudflareConfig(): Promise<{ enabled: boolean; zoneId: string; zoneName: string; hasToken: boolean; tokenLast4: string | null; updatedBy: string | null; updatedAt: string | null }> {
+    const r = (await this.db.query("select * from public.cloudflare_config where id=1"))[0];
+    return {
+      enabled: r?.enabled === true,
+      zoneId: r?.zone_id ?? "",
+      zoneName: r?.zone_name ?? "",
+      hasToken: !!r?.token_enc,
+      tokenLast4: r?.token_last4 ?? null,
+      updatedBy: r?.updated_by ?? null,
+      updatedAt: r?.updated_at ? iso(r.updated_at) : null,
+    };
+  }
+
+  async getCloudflareSecret(): Promise<{ enabled: boolean; zoneId: string; zoneName: string; apiToken: string } | null> {
+    const r = (await this.db.query("select * from public.cloudflare_config where id=1"))[0];
+    if (!r?.enabled || !r?.zone_id || !r?.token_enc) return null;
+    try { return { enabled: true, zoneId: r.zone_id, zoneName: r.zone_name ?? "", apiToken: decryptSecret(r.token_enc, this.cfEncKey()) }; }
+    catch { return null; }
+  }
+
+  async setCloudflareConfig(input: { enabled: boolean; zoneId: string; zoneName?: string; apiToken?: string }, actor: string): Promise<void> {
+    const prev = (await this.db.query("select token_enc, token_last4, zone_name from public.cloudflare_config where id=1"))[0];
+    const tokenEnc = input.apiToken ? encryptSecret(input.apiToken, this.cfEncKey()) : (prev?.token_enc ?? null);
+    const tokenLast4 = input.apiToken ? input.apiToken.slice(-4) : (prev?.token_last4 ?? null);
+    const zoneName = input.zoneName !== undefined ? input.zoneName : (prev?.zone_name ?? "");
+    await this.db.query(
+      `insert into public.cloudflare_config (id, enabled, zone_id, zone_name, token_enc, token_last4, updated_by, updated_at) values (1,$1,$2,$3,$4,$5,$6,now())
+       on conflict (id) do update set enabled=$1, zone_id=$2, zone_name=$3, token_enc=$4, token_last4=$5, updated_by=$6, updated_at=now()`,
+      [input.enabled, input.zoneId, zoneName, tokenEnc, tokenLast4, actor],
+    );
+    await this.audit({ actor, role: "authorizer", action: "cloudflare:config_updated", payload: { enabled: input.enabled, zoneId: input.zoneId, tokenChanged: !!input.apiToken } });
+  }
+
   /* ---------- Auditorías de Postura Preventiva ---------- */
   async createPreventionAudit(input: { organization: string; ownerName: string; notes?: string; controls?: Record<string, unknown> }, actor: string, role: Role) {
     const id = randomUUID();

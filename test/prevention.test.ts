@@ -8,6 +8,7 @@ import { evaluateThreat, PREVENTION_GUIDES } from "../src/prevention.js";
 import { computePostureScore, buildPostureReport, POSTURE_CONTROLS } from "../src/posture.js";
 import { generateLookalikeDomains, checkTyposquatting, enrichIocs } from "../src/threat_intel.js";
 import { containmentRules, buildIncidentReport, buildActionableTemplate } from "../src/incident.js";
+import { blockIpsInCloudflare, testCloudflareZone, isPublicBlockableIp } from "../src/cloudflare.js";
 import { sha256 } from "../src/crypto.js";
 
 const KEY = Buffer.from("prevent-key-prevent-key-12345678");
@@ -248,4 +249,37 @@ test("Operación real de incidentes: severidad, edición, SHA-256 + patrones per
   const legal = buildActionableTemplate(loaded.incident, loaded.evidence, loaded.actions, "csirt_legal");
   assert.match(legal.text, /CAI Virtual/);
   assert.match(legal.text, new RegExp(hash));
+});
+
+test("Cloudflare WAF: cifra token en Store, rechaza IPs privadas y bloquea IP pública vía API v4", async () => {
+  assert.equal(isPublicBlockableIp("203.0.113.55"), true);
+  assert.equal(isPublicBlockableIp("192.168.1.10"), false);
+  assert.equal(isPublicBlockableIp("127.0.0.1"), false);
+
+  const store = await Store.open("memory", KEY);
+  await store.setCloudflareConfig({ enabled: true, zoneId: "023e105f4ecef8ad9ca31a8372d0c353", zoneName: "jojama.com", apiToken: "cf-secret-token-123456" }, "hamilton");
+  const pub = await store.getCloudflareConfig();
+  assert.equal(pub.enabled, true);
+  assert.equal(pub.tokenLast4, "3456");
+  const sec = await store.getCloudflareSecret();
+  assert.equal(sec?.apiToken, "cf-secret-token-123456");
+
+  const z = await testCloudflareZone({
+    apiToken: "tok",
+    zoneId: "023e105f4ecef8ad9ca31a8372d0c353",
+    fetchImpl: (async () => new Response(JSON.stringify({ success: true, result: { name: "jojama.com" } }), { status: 200 })) as typeof fetch,
+  });
+  assert.equal(z.ok, true);
+  assert.equal(z.zoneName, "jojama.com");
+
+  const res = await blockIpsInCloudflare({
+    apiToken: "tok",
+    zoneId: "023e105f4ecef8ad9ca31a8372d0c353",
+    ips: ["203.0.113.55", "10.0.0.5"],
+    note: "Bloqueo de prueba",
+    fetchImpl: (async () => new Response(JSON.stringify({ success: true, result: { id: "cf-rule-abc123" } }), { status: 200 })) as typeof fetch,
+  });
+  assert.equal(res[0].ok, true);
+  assert.equal(res[0].ruleId, "cf-rule-abc123");
+  assert.equal(res[1].ok, false);
 });
