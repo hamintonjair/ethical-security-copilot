@@ -525,9 +525,14 @@ export class Store {
     await this.audit({ actor, role, action: "finding:triage", assessmentId: r.assessment_id, payload: { findingId, triage } });
     return true;
   }
-  async listAudit(limit: number, offset: number) {
-    const rows = await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log order by seq desc limit $1 offset $2", [limit, offset]);
-    const total = Number((await this.db.query("select count(*) n from public.audit_log"))[0].n);
+  async listAudit(limit: number, offset: number, q?: string) {
+    const term = q?.trim() ? `%${q.trim()}%` : null;
+    const rows = term
+      ? await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log where actor ilike $3 or action ilike $3 or payload_redacted ilike $3 order by seq desc limit $1 offset $2", [limit, offset, term])
+      : await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log order by seq desc limit $1 offset $2", [limit, offset]);
+    const total = term
+      ? Number((await this.db.query("select count(*) n from public.audit_log where actor ilike $1 or action ilike $1 or payload_redacted ilike $1", [term]))[0].n)
+      : Number((await this.db.query("select count(*) n from public.audit_log"))[0].n);
     return { total, rows: rows.map(r => ({ seq: Number(r.seq), ts: iso(r.ts), actor: r.actor as string, role: r.role as string, action: r.action as string, assessmentId: (r.assessment_id ?? null) as string | null, decisionId: (r.decision_id ?? null) as string | null, payload: r.payload_redacted as string, prevHash: r.prev_hash as string, hash: r.hash as string })) };
   }
   async killSwitchInfo(): Promise<{ active: boolean; reason: string | null; activatedAt: string | null }> {

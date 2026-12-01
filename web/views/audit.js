@@ -1,24 +1,64 @@
 import { h, api, panel, empty, seal, fmtDate, shortHash, toast, ROLE } from "../lib.js";
 import { actionLabel } from "./shared.js";
 
-const PAGE = 50;
-
 export async function auditView(ctx) {
-  let offset = 0, broken = null;
+  let pageSize = 25;
+  let page = 1;
+  let query = "";
+  let broken = null;
+
+  const topPager = h("div", {});
   const list = h("div", {});
   const status = h("div", {});
+
+  const pagerBar = (total, currentPage, totalPages, onGo) => {
+    const start = total ? (currentPage - 1) * pageSize + 1 : 0;
+    const end = Math.min(total, currentPage * pageSize);
+    const nums = [];
+    const from = Math.max(1, currentPage - 2);
+    const to = Math.min(totalPages, currentPage + 2);
+    for (let p = from; p <= to; p++) nums.push(p);
+
+    return h("div", { class: "row", style: "justify-content:space-between;width:100%" },
+      h("span", { class: "muted" }, total ? `Mostrando ${start}–${end} de ${total} eventos · Página ${currentPage} de ${totalPages}` : "0 eventos"),
+      h("div", { class: "row", style: "gap:6px" },
+        h("button", { type: "button", class: "btn small", disabled: currentPage <= 1, onclick: () => onGo(1) }, "« Primera"),
+        h("button", { type: "button", class: "btn small", disabled: currentPage <= 1, onclick: () => onGo(currentPage - 1) }, "‹ Anterior"),
+        ...nums.map((p) =>
+          h("button", {
+            type: "button",
+            class: `btn small${p === currentPage ? " primary" : ""}`,
+            onclick: () => onGo(p),
+          }, String(p))
+        ),
+        h("button", { type: "button", class: "btn small", disabled: currentPage >= totalPages, onclick: () => onGo(currentPage + 1) }, "Siguiente ›"),
+        h("button", { type: "button", class: "btn small", disabled: currentPage >= totalPages, onclick: () => onGo(totalPages) }, "Última »")
+      )
+    );
+  };
+
   const render = async () => {
-    const d = await api("GET", `/api/audit?limit=${PAGE}&offset=${offset}`);
+    const offset = (page - 1) * pageSize;
+    const qs = new URLSearchParams({ limit: String(pageSize), offset: String(offset), ...(query ? { q: query } : {}) });
+    const d = await api("GET", `/api/audit?${qs.toString()}`);
+    const totalPages = Math.max(1, Math.ceil(d.total / pageSize));
+    if (page > totalPages) {
+      page = totalPages;
+      return render();
+    }
+
     const items = d.rows.map((r) => h("li", { class: broken === r.seq ? "broken" : "" },
       h("div", { class: "what" }, actionLabel(r.action)),
       h("div", { class: "meta" }, h("span", {}, fmtDate(r.ts)), h("span", {}, `${r.actor} (${ROLE[r.role] ?? r.role})`), h("span", { class: "mono", title: r.hash }, `#${r.seq} · ${shortHash(r.hash)}…`)),
       r.payload && r.payload !== "{}" && r.payload !== "null" ? h("details", {}, h("summary", {}, "Detalle"), h("pre", { class: "report" }, pretty(r.payload))) : null));
-    const pages = Math.ceil(d.total / PAGE), page = offset / PAGE + 1;
-    list.replaceChildren(panel(`Registro (${d.total} eventos)`, items.length ? h("ol", { class: `chain${broken ? " bad" : ""}` }, items) : empty("Sin eventos", "Todavía no hay actividad registrada."),
-      h("div", { class: "row" }, h("button", { class: "btn small", disabled: offset === 0, onclick: () => { offset -= PAGE; render(); } }, "Más recientes"),
-        h("span", { class: "muted" }, `Página ${page} de ${Math.max(1, pages)}`),
-        h("button", { class: "btn small", disabled: offset + PAGE >= d.total, onclick: () => { offset += PAGE; render(); } }, "Más antiguos"))));
+
+    const goPage = (p) => { page = Math.max(1, Math.min(totalPages, p)); render(); };
+    topPager.replaceChildren(pagerBar(d.total, page, totalPages, goPage));
+    list.replaceChildren(panel(`Registro (${d.total} eventos)`,
+      items.length ? h("ol", { class: `chain${broken ? " bad" : ""}` }, items) : empty("Sin eventos", query ? "No hay registros que coincidan con tu búsqueda." : "Todavía no hay actividad registrada."),
+      pagerBar(d.total, page, totalPages, goPage)));
   };
+
   const verify = async (btn) => {
     btn.disabled = true;
     try {
@@ -29,11 +69,39 @@ export async function auditView(ctx) {
       await render();
     } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
   };
-  const btn = h("button", { class: "btn primary", onclick: () => verify(btn) }, "Verificar cadena");
+
+  const verifyBtn = h("button", { class: "btn primary", onclick: () => verify(verifyBtn) }, "Verificar cadena");
+  const searchIn = h("input", {
+    type: "text",
+    placeholder: "Filtrar por usuario, acción o detalle…",
+    onkeydown: (e) => { if (e.key === "Enter") { query = searchIn.value.trim(); page = 1; render(); } },
+  });
+  const searchBtn = h("button", { type: "button", class: "btn", onclick: () => { query = searchIn.value.trim(); page = 1; render(); } }, "Buscar");
+  const sizeSel = h("select", {
+    "aria-label": "Eventos por página",
+    onchange: () => { pageSize = Number(sizeSel.value); page = 1; render(); },
+  }, [15, 25, 50, 100].map((n) => h("option", { value: String(n), selected: n === pageSize }, `${n} por página`)));
+
   await render();
-  return { crumb: "Auditoría", title: "Auditoría", node: h("div", { class: "stack" },
-    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Auditoría"), h("p", {}, "Registro de solo-añadir. Cada evento guarda la huella del anterior, así que cualquier cambio posterior se detecta."))),
-    h("div", { class: "row" }, btn), status, list) };
+
+  return {
+    crumb: "Auditoría",
+    title: "Auditoría",
+    node: h("div", { class: "stack" },
+      h("div", { class: "page-head" },
+        h("div", {}, h("h1", {}, "Auditoría"), h("p", {}, "Registro de solo-añadir. Cada evento guarda la huella del anterior, así que cualquier cambio posterior se detecta.")),
+        verifyBtn
+      ),
+      h("div", { class: "row" },
+        h("div", { class: "grow", style: "min-width:220px" }, searchIn),
+        searchBtn,
+        h("div", { style: "width:160px" }, sizeSel)
+      ),
+      status,
+      topPager,
+      list
+    ),
+  };
 }
 
 function pretty(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return String(s); } }

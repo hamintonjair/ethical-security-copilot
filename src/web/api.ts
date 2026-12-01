@@ -307,7 +307,8 @@ export function createApi(ctx: ApiCtx) {
   route("GET", "/api/audit", CAN.audit, async ({ query }) => {
     const limit = Math.min(200, Math.max(1, Number(query.get("limit") ?? 50) || 50));
     const offset = Math.max(0, Number(query.get("offset") ?? 0) || 0);
-    return store.listAudit(limit, offset);
+    const q = query.get("q")?.trim() || undefined;
+    return store.listAudit(limit, offset, q);
   });
   route("POST", "/api/audit/verify", CAN.audit, async ({ s }) => {
     const r = await store.verifyAuditChain();
