@@ -27,10 +27,9 @@ export async function auditView(ctx) {
       r.payload && r.payload !== "{}" && r.payload !== "null" ? h("details", {}, h("summary", {}, "Detalle"), h("pre", { class: "report" }, pretty(r.payload))) : null));
 
     const onGo = (p) => { page = Math.max(1, Math.min(totalPages, p)); render(); };
-    topPager.replaceChildren(pagerBar({ total: d.total, page, pageSize, onGo, noun: "eventos" }));
+    topPager.replaceChildren(d.total ? pagerBar({ total: d.total, page, pageSize, onGo, noun: "eventos" }) : h("div", {}));
     list.replaceChildren(panel(`Registro (${d.total} eventos)`,
-      items.length ? h("ol", { class: `chain${broken ? " bad" : ""}` }, items) : empty("Sin eventos", query ? "No hay registros que coincidan con tu búsqueda." : "Todavía no hay actividad registrada."),
-      pagerBar({ total: d.total, page, pageSize, onGo, noun: "eventos" })));
+      items.length ? h("ol", { class: `chain${broken ? " bad" : ""}` }, items) : empty("Sin eventos", query ? "No hay registros que coincidan con tu búsqueda." : "Todavía no hay actividad registrada.")));
   };
 
   const verify = async (btn) => {

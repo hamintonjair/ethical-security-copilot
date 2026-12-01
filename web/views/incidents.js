@@ -448,11 +448,10 @@ export async function incidentsView(ctx) {
       h("td", {}, `${i.evidenceCount} ev. · ${i.actionCount ?? 0} acc.`),
       h("td", {}, fmtDate(i.createdAt))
     ));
-    topPager.replaceChildren(filtered.length > pageSize ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "incidentes" }) : h("div", {}));
+    topPager.replaceChildren(filtered.length ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "incidentes" }) : h("div", {}));
     tableHost.replaceChildren(panel(null, slice.length
       ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Organización", "Severidad", "Resumen", "Estado", "Actividad", "Abierto"].map((t) => h("th", {}, t)))), h("tbody", {}, rows)))
-      : empty("Sin incidentes que coincidan", "Ajusta los filtros o abre un caso cuando haya un ataque en curso."),
-      filtered.length ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "incidentes" }) : null));
+      : empty("Sin incidentes que coincidan", "Ajusta los filtros o abre un caso cuando haya un ataque en curso.")));
   };
   paintTable();
 

@@ -78,7 +78,7 @@ export async function assessmentsView(ctx) {
     const slice = filtered.slice((page - 1) * pageSize, page * pageSize);
     const onGo = (p) => { page = Math.max(1, Math.min(totalPages, p)); paint(); };
 
-    topPager.replaceChildren(filtered.length > pageSize ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "evaluaciones" }) : h("div", {}));
+    topPager.replaceChildren(filtered.length ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "evaluaciones" }) : h("div", {}));
     tableHost.replaceChildren(panel(null, slice.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", {}, "Evaluación"), h("th", {}, "Organización"), h("th", {}, "Estado"), h("th", {}, "Ventana"), h("th", {}, "Versión"))),
       h("tbody", {}, slice.map((a) => h("tr", { class: "link", tabindex: "0", onclick: () => ctx.go(`#/evaluaciones/${a.id}`), onkeydown: (e) => { if (e.key === "Enter") ctx.go(`#/evaluaciones/${a.id}`); } },
@@ -86,8 +86,7 @@ export async function assessmentsView(ctx) {
         h("td", {}, `${fmtDate(a.window.notBefore)} → ${fmtDate(a.window.notAfter)}`), h("td", {}, `v${a.version}`))))))
       : empty(list.length ? "Sin evaluaciones que coincidan" : "Aún no hay evaluaciones",
           list.length ? "Ajusta los filtros de búsqueda o estado." : ctx.can("createAssessment") ? "Crea la primera para definir un alcance autorizado." : "Un autorizador debe crear la primera.",
-          !list.length && ctx.can("createAssessment") ? h("a", { class: "btn primary", href: "#/evaluaciones/nueva" }, "Nueva evaluación") : null),
-      filtered.length ? pagerBar({ total: filtered.length, page, pageSize, onGo, noun: "evaluaciones" }) : null));
+          !list.length && ctx.can("createAssessment") ? h("a", { class: "btn primary", href: "#/evaluaciones/nueva" }, "Nueva evaluación") : null)));
   };
   paint();
 
