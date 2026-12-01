@@ -37,12 +37,12 @@ function loginScreen(notice) {
     h("div", { class: "field" }, h("label", { for: "p" }, "Contraseña"), pass), err, btn);
   root.replaceChildren(h("main", { class: "login" },
     h("section", { class: "lead" },
-      h("div", {}, h("p", { class: "brand" }, "Ethical Security Copilot"), h("h1", {}, "Pruebas de seguridad, solo con autorización."),
-        h("p", {}, "Aquí se autorizan las evaluaciones, se aprueban sus planes y se revisa todo lo que ocurrió.")),
+      h("div", {}, h("p", { class: "brand" }, "Ethical Security Copilot"), h("h1", {}, "Prevención, defensa activa y auditoría bajo control humano."),
+        h("p", {}, "Detecta fraudes antes de hacer clic, contiene ataques reales en curso y audita sistemas autorizados con trazabilidad forense.")),
       h("ul", { class: "rules" },
-        h("li", {}, "El alcance se comprueba en el servidor antes de cada operación."),
-        h("li", {}, "Aprobar un plan es siempre una decisión humana."),
-        h("li", {}, "Cada acción queda en un registro encadenado por hash."))),
+        h("li", {}, "Escudo Preventivo: enlaces, correos, WhatsApp/SMS, llamadas, fraude bancario y dominios clonados."),
+        h("li", {}, "Respuesta a Incidentes en tiempo real: evidencia SHA-256, bitácora de radicados y bloqueo Cloudflare WAF."),
+        h("li", {}, "Evaluaciones autorizadas: alcance verificado en servidor, aprobación humana y registro encadenado por hash."))),
     h("section", { class: "formside" }, h("h2", {}, "Entrar a la consola"), form)));
   user.focus();
 }
