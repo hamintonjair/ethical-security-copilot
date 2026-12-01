@@ -202,7 +202,7 @@ function scanTab(ctx, d, allMods, reload) {
     if (r.status === "pending_approval") {
       if (!autoApprove) return r;
       const app = await api("POST", `/api/plans/${r.planId}/approve`, {});
-      r = await api("POST", `/api/assessments/${d.id}/scan`, { moduleId: modId, mode, targets, params, planId: r.planId, approvalToken: app.approvalToken });
+      r = await api("POST", `/api/assessments/${d.id}/scan`, { moduleId: modId, mode, targets, params, planId: r.planId, approvalToken: app.token });
     }
     return r;
   };
@@ -234,7 +234,7 @@ function scanTab(ctx, d, allMods, reload) {
                 statusBox.replaceChildren(h("p", { class: "muted" }, `Aprobando plan y ejecutando ${modId} en vivo…`));
                 try {
                   const app = await api("POST", `/api/plans/${r.planId}/approve`, {});
-                  const done = await api("POST", `/api/assessments/${d.id}/scan`, { moduleId: modId, mode, targets, params, planId: r.planId, approvalToken: app.approvalToken });
+                  const done = await api("POST", `/api/assessments/${d.id}/scan`, { moduleId: modId, mode, targets, params, planId: r.planId, approvalToken: app.token });
                   const title = allowedMeta.find((m) => m.id === modId)?.title ?? modId;
                   statusBox.replaceChildren();
                   renderScanOutput([{ moduleId: modId, title, ...done }]);
