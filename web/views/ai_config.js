@@ -1,4 +1,4 @@
-import { h, api, panel, toast, fmtDate, errorBox } from "../lib.js";
+import { h, api, panel, toast, fmtDate, formDialog, copyText, errorBox } from "../lib.js";
 
 const PROVIDERS = [
   ["anthropic", "Anthropic (Claude)"],
@@ -87,33 +87,50 @@ function integrationsPanel(initial) {
     box.scrollIntoView?.({ behavior: "smooth", block: "center" });
   };
   const editAttribution = async (it) => {
-    const org = prompt("Cliente/organización dueña de esta fuente:", it.organization ?? "");
-    if (org === null) return;
-    const cName = prompt("Nombre de contacto:", it.contactName ?? "");
-    if (cName === null) return;
-    const cEmail = prompt("Correo de contacto:", it.contactEmail ?? "");
-    if (cEmail === null) return;
+    const v = await formDialog({
+      title: "Asignar cliente a la fuente de seguridad",
+      submit: "Guardar cliente",
+      intro: "Si esta fuente genera eventos correlacionados, el incidente se abrirá automáticamente asignado a este cliente.",
+      fields: [
+        { name: "organization", label: "Cliente / organización", value: it.organization ?? "" },
+        { name: "contactName", label: "Nombre de contacto", value: it.contactName ?? "" },
+        { name: "contactEmail", label: "Correo de contacto", type: "email", value: it.contactEmail ?? "" },
+      ],
+    });
+    if (!v) return;
     try {
-      await api("POST", `/api/integrations/${it.id}/attribution`, { organization: org.trim() || null, contactName: cName.trim() || null, contactEmail: cEmail.trim() || null });
+      await api("POST", `/api/integrations/${it.id}/attribution`, {
+        organization: v.organization.trim() || null,
+        contactName: v.contactName.trim() || null,
+        contactEmail: v.contactEmail.trim() || null,
+      });
       await reload(); toast("Atribución actualizada.");
     } catch (e) { toast(e.issues?.map(i => i.message).join(" ") || e.message, true); }
   };
   const render = () => {
-    list.replaceChildren(...(state.integrations.length ? state.integrations.map((it) => panel(it.name,
-      h("div", { class: "body stack" },
-        h("p", {}, `${it.provider} · ${it.enabled ? "Activa" : "Desactivada"} · clave termina en …${it.secretLast4}`),
-        h("p", {}, it.organization ? `Cliente: ${it.organization}${it.contactName ? ` · ${it.contactName}` : ""}${it.contactEmail ? ` · ${it.contactEmail}` : ""}` : "Sin cliente asignado todavía: si se correlacionan señales, el incidente se abrirá sin atribuir hasta que la completes."),
-        h("p", { class: "muted" }, `Endpoint: ${location.origin}/hooks/security/${it.id}`),
-        h("div", { class: "row" },
-          h("button", { class: "btn small", onclick: () => editAttribution(it) }, it.organization ? "Editar cliente" : "Asignar cliente"),
-          h("button", { class: "btn small", onclick: async () => {
-            try { const r = await api("POST", `/api/integrations/${it.id}/rotate`, {}); reveal(`${location.origin}/hooks/security/${it.id}`, r.secret); await reload(); }
-            catch (e) { toast(e.message, true); }
-          } }, "Rotar clave"),
-          h("button", { class: "btn small", onclick: async () => {
-            try { await api("POST", `/api/integrations/${it.id}/enabled`, { enabled: !it.enabled }); await reload(); }
-            catch (e) { toast(e.message, true); }
-          } }, it.enabled ? "Desactivar" : "Activar"))))) : [h("p", { class: "muted" }, "Aún no hay fuentes conectadas.")]));
+    list.replaceChildren(...(state.integrations.length ? state.integrations.map((it) => {
+      const ep = `${location.origin}/hooks/security/${it.id}`;
+      return panel(it.name,
+        h("div", { class: "body stack" },
+          h("p", {}, `${it.provider} · ${it.enabled ? "Activa" : "Desactivada"} · clave termina en …${it.secretLast4}`),
+          h("p", {}, it.organization ? `Cliente: ${it.organization}${it.contactName ? ` · ${it.contactName}` : ""}${it.contactEmail ? ` · ${it.contactEmail}` : ""}` : "Sin cliente asignado todavía: si se correlacionan señales, el incidente se abrirá sin atribuir hasta que la completes."),
+          h("p", { class: "muted mono" }, ep),
+          h("div", { class: "row" },
+            h("button", { class: "btn small", onclick: () => copyText(ep) }, "Copiar endpoint"),
+            h("button", { class: "btn small", disabled: !it.enabled, onclick: async () => {
+              try { await api("POST", `/api/integrations/${it.id}/test`, {}); await reload(); toast("Evento de prueba recibido y verificado por HMAC."); }
+              catch (e) { toast(e.message, true); }
+            } }, "Probar recepción"),
+            h("button", { class: "btn small", onclick: () => editAttribution(it) }, it.organization ? "Editar cliente" : "Asignar cliente"),
+            h("button", { class: "btn small", onclick: async () => {
+              try { const r = await api("POST", `/api/integrations/${it.id}/rotate`, {}); reveal(ep, r.secret); await reload(); }
+              catch (e) { toast(e.message, true); }
+            } }, "Rotar clave"),
+            h("button", { class: "btn small", onclick: async () => {
+              try { await api("POST", `/api/integrations/${it.id}/enabled`, { enabled: !it.enabled }); await reload(); }
+              catch (e) { toast(e.message, true); }
+            } }, it.enabled ? "Desactivar" : "Activar"))));
+    }) : [h("p", { class: "muted" }, "Aún no hay fuentes conectadas.")]));
     events.replaceChildren(...(state.events.length ? state.events.slice(0, 25).map((ev) => panel(ev.title,
       h("div", { class: "body stack" },
         h("p", {}, `${ev.severity.toUpperCase()} · ${ev.category} · ${ev.integrationName}${ev.asset ? ` · ${ev.asset}` : ""}`),
@@ -143,6 +160,19 @@ function integrationsPanel(initial) {
       h("p", {}, "3. Agrega a ", h("code", {}, "/var/ossec/etc/ossec.conf"), " (y reinicia el manager):"),
       h("pre", {}, `<integration>\n  <name>custom-esc</name>\n  <hook_url>${location.origin}/hooks/security/<ID-DE-LA-FUENTE></hook_url>\n  <api_key><CLAVE-HMAC-MOSTRADA-AL-CREAR></api_key>\n  <alert_format>json</alert_format>\n  <level>7</level>\n</integration>`),
       h("p", { class: "hint" }, "El nivel 7 es solo un punto de partida (evita saturar con ruido de bajo nivel); cada regla de Wazuh define su propio nivel de 0 a 16.")),
+    h("details", {}, h("summary", {}, "Conectar Fail2ban / Linux / Nginx en tiempo real (script HMAC)"),
+      h("p", {}, "Envía bloqueos reales de fuerza bruta SSH o ataques Nginx al instante a tu consola:"),
+      h("pre", { class: "report" }, `#!/bin/sh
+# Guardar como /usr/local/bin/esc-push.sh (chmod +x) y llamar desde Fail2ban actionban
+ESC_URL="${location.origin}/hooks/security/<ID-DE-LA-FUENTE>"
+ESC_SECRET="<CLAVE-HMAC>"
+TS=$(date +%s)
+BODY=$(printf '{"eventId":"f2b-%s-%s","observedAt":"%s","severity":"high","category":"brute_force","title":"Fail2ban bloqueo IP %s","asset":"%s","summary":"Intentos repetidos bloqueados por Fail2ban"}' "$1" "$TS" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$1")
+SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$ESC_SECRET" -hex | awk '{print $2}')
+curl -sS -X POST "$ESC_URL" -H "Content-Type: application/json" -H "X-ESC-Timestamp: $TS" -H "X-ESC-Signature: sha256=$SIG" -d "$BODY"`)),
+    h("details", {}, h("summary", {}, "Conectar Cloudflare / n8n / Alertas a Telegram o WhatsApp"),
+      h("p", {}, "1. Entrante (detección): crea un flujo en n8n o Cloudflare Worker que reciba alertas de Cloudflare WAF, Google Workspace o Microsoft 365, firme el JSON con HMAC-SHA256 y lo envíe al endpoint de tu fuente."),
+      h("p", {}, "2. Saliente (aviso inmediato al celular): arriba en «Alertas por webhook», pon el webhook de n8n / Slack / Discord / Telegram para recibir notificación instantánea cada vez que se abra un incidente o aparezca un hallazgo crítico.")),
     h("details", {}, h("summary", {}, "Formato de evento esperado (webhook genérico u otra fuente)"), h("p", {}, "La petición debe ser POST application/json y estar firmada con HMAC-SHA256. El identificador del evento debe ser único por fuente para evitar duplicados. El campo \"asset\" (host, usuario, IP…) es el que usa el motor de correlación para agrupar señales."), h("pre", {}, example)),
     message, list, h("h3", {}, "Eventos recibidos"), events));
 }

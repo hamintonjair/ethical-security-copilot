@@ -571,6 +571,11 @@ export function createApi(ctx: ApiCtx) {
     if (!await store.setSecurityIntegrationAttribution(params[0], input, s.user.username)) throw new HttpError(404, "NOT_FOUND", "La integración no existe.");
     return { ok: true };
   });
+  route("POST", "/api/integrations/:id/test", CAN.integrationsConfig, async ({ s, params }) => {
+    const res = await store.sendTestSecurityEvent(params[0], s.user.username);
+    if (!res || res.status !== "accepted") throw new HttpError(400, "TEST_FAILED", "La fuente no existe o está desactivada.");
+    return { ok: true, eventId: res.eventId };
+  });
 
   route("POST", "/api/incidents/:id/ai-assist", CAN.incidentWork, async ({ s, params, body }) => {
     const { question, authorizeActions } = AiAssistIn.parse(body);

@@ -324,6 +324,27 @@ export class Store {
     return true;
   }
 
+  /** Envía un evento de prueba firmado con HMAC por la propia fuente (severidad info, no abre incidente). */
+  async sendTestSecurityEvent(id: string, actor: string) {
+    const source = (await this.db.query("select name,secret_enc from public.security_integrations where id=$1 and enabled=true", [id]))[0];
+    if (!source) return null;
+    let secret: string;
+    try { secret = decryptSecret(source.secret_enc, this.integrationsEncKey()); } catch { return null; }
+    const ts = String(Math.floor(Date.now() / 1000));
+    const event = {
+      eventId: `test-${randomUUID()}`,
+      observedAt: new Date().toISOString(),
+      severity: "info",
+      category: "health_check",
+      title: `Evento de prueba verificado (${source.name})`,
+      summary: `Prueba de recepción y firma HMAC-SHA256 disparada desde la consola por ${actor}. No abre incidente.`,
+      data: { test: true, triggeredBy: actor },
+    };
+    const rawBody = JSON.stringify(event);
+    const sig = "sha256=" + createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest("hex");
+    return this.ingestSecurityEvent(id, ts, sig, rawBody, event);
+  }
+
   /** Verifica firma HMAC antes de validar y almacenar el evento. Rechaza timestamps fuera de ±5 min. */
   async ingestSecurityEvent(id: string, timestamp: string, signature: string, rawBody: string, event: {
     eventId: string; observedAt: string; severity: string; category: string; title: string;
