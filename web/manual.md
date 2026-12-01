@@ -47,11 +47,10 @@ El agente (Claude) tiene su propio rol, limitado: puede validar alcances, propon
 
 1. **Nueva evaluación**: nombre, quién autoriza, modos, alcance, exclusiones, ventana y módulos. Empieza con lo mínimo necesario: alcance estrecho, ritmo bajo (5 peticiones por segundo) y ventana corta.
 2. **Avanzar el ciclo** (pestaña *Ciclo de vida*): *Validar alcance → Pasar a planificación → Aprobar la evaluación*. Hasta aprobarla, el agente no puede ejecutar nada.
-3. **Pedirle a Claude** que trabaje (ejemplos en la sección 8). Primero valida el alcance; después propone la ejecución.
-4. **Aprobar el plan** (solo modo activo): pestaña *Planes* → revisar módulo, objetivos y límites → *Aprobar* → copiar el token de un solo uso y dárselo a Claude. Si algo no te convence, *Rechazar*.
-5. **Revisar hallazgos**: pestaña *Hallazgos*. Haz el triaje de cada uno: *Confirmado*, *Falso positivo* o *Riesgo aceptado*.
-6. **Informe**: pestaña *Informe*. Elige qué estados incluir, mira la *Vista previa* y, si está bien, *Cerrar informe*.
-7. **Cerrar la evaluación** desde *Ciclo de vida*.
+3. **Ejecutar escaneos reales**: desde la nueva pestaña **Ejecutar escaneos** (con aprobación humana integrada en 1 clic o *"Auditoría completa"*) o pidiéndoselo al Asistente de IA / cliente MCP. En modo activo, si se genera un plan pendiente, apruébalo en *Planes* (o directo en *Ejecutar escaneos*) y el token de un solo uso autoriza esa ejecución.
+4. **Revisar hallazgos**: pestaña *Hallazgos*. Haz el triaje de cada uno: *Confirmado*, *Falso positivo* o *Riesgo aceptado*.
+5. **Informe**: pestaña *Informe*. Elige qué estados incluir, mira la *Vista previa* o descarga el **PDF**, y pulsa *Cerrar informe* (lo que avanza automáticamente *Verificando → Triaje → Informada*).
+6. **Cerrar la evaluación** desde *Ciclo de vida*.
 
 Si cambias el alcance, usa **Nueva versión del alcance**: vuelve a borrador, se anulan las aprobaciones de planes anteriores y hay que repetir el ciclo. Los hallazgos ya registrados se conservan.
 
@@ -59,20 +58,25 @@ Si cambias el alcance, usa **Nueva versión del alcance**: vuelve a borrador, se
 
 Para cuando a la organización la están atacando **ahora mismo**. Es una sesión aparte de las evaluaciones, pensada para la urgencia. Mantiene el mismo límite ético: **nunca toca la red de nadie**, ni la del atacante ni la tuya. Solo analiza lo que tú le pegas (logs, cabeceras de correo) y genera reglas e informes para que **tu propio equipo** los aplique en **su propia infraestructura**. Cerrar el paso, no contraatacar: entrar a los sistemas del atacante es ilegal (en Colombia, Ley 1273 de 2009) aunque haya empezado él.
 
-1. **Abrir el caso** (autorizador u operador): organización, quién reporta, qué está pasando, activos afectados y, opcionalmente, el **tipo de incidente** (ver más abajo) y las **herramientas de bloqueo** con las que ya cuenta el equipo (firewall/`iptables`-`ufw`, Nginx, Cloudflare). Ambas son opcionales y editables después, desde el resumen del caso, con "Marcar / editar tipos" y "Marcar / editar herramientas de bloqueo".
-2. **Añadir evidencia**: pega líneas de log o las cabeceras completas de un correo sospechoso. Se analiza al instante:
-   - **Logs**: extrae IPs, dominios, URLs y hashes; detecta patrones de inyección SQL, XSS, path traversal, inyección de comandos, rastreo de rutas sensibles, firmas de herramientas de escaneo (sqlmap, nikto, nmap…) y fuerza bruta/credential stuffing (5+ fallos de autenticación desde la misma IP).
-   - **Cabeceras de correo**: compara el remitente visible (`From`) con el real (`Return-Path`) y `Reply-To`, y lee `Authentication-Results` para ver si SPF/DKIM/DMARC fallaron. Es la forma más rápida de confirmar un phishing en curso.
-   - El contenido se guarda redactado (sin credenciales ni tokens) y nunca se muestra más allá de lo necesario.
-3. **Tipo de incidente: check-out humano + detección automática.** El caso se puede etiquetar con uno o varios tipos (phishing, intrusión en la red, malware/ransomware, DDoS, fuga de datos, acceso no autorizado, ataque web, otro):
-   - **Manual (check-out)**: tú marcas los checkboxes del tipo que corresponda, al abrir el caso o después con "Marcar / editar tipos" en el resumen. Es la vía normal y la única que decide algo por sí misma.
-   - **Automático**: cada vez que analizas evidencia, el sistema detecta por sí solo qué tipo(s) encajan según los patrones hallados (p. ej. SPF/DKIM/DMARC fallidos → phishing; fuerza bruta/inyección → ataque web; muchas IPs simultáneas → DDoS) y te los **sugiere** con su razón, junto con las opciones de bloqueo de ese tipo. **Nunca se marca solo**: aparecen dos botones, "Marcar estos tipos" (lo confirmas tú) u "Omitir" — el humano siempre tiene la última palabra.
-   - En cuanto un tipo queda marcado (a mano o aceptando la sugerencia), el caso muestra su guía de actuación y un plan contextual con IA para ese tipo. Los cambios que afecten cuentas o sistemas necesitan aprobación humana y se aplican en el servicio correspondiente.
-   - **Facebook comprometido**: marca "Robo de cuenta de Facebook / Meta" para abrir la recuperación supervisada. Confirma que el titular autorizó la ayuda, acompáñalo por la recuperación oficial, recupera primero su correo o teléfono si también perdió acceso y revisa por separado los activos empresariales. El titular opera Facebook y completa directamente contraseñas, códigos, CAPTCHA o verificaciones de identidad; la plataforma no puede suplantarlo ni restaurar la cuenta por sí sola.
-   - **Asistencia de IA para cualquier tipo marcado**: dentro de cada tipo puedes pedir un plan contextual. En el chat del incidente, un autorizador u operador puede marcar **Autorizar acciones limitadas de consola en esta consulta** para delegar durante una sola consulta el guardado del análisis de evidencia y la actualización de tipos/herramientas confirmados. La autorización se registra en auditoría y se desactiva al enviar. La IA no accede a Facebook, WhatsApp u otras cuentas, no ejecuta bloqueos, ni cierra o abre incidentes; los cambios externos siguen en manos del titular/equipo.
-4. **Plan de contención**: con las IPs/dominios acumulados de toda la evidencia, genera reglas listas para pegar: `iptables`, `ufw`, un bloque `nginx deny`, una regla de Cloudflare (Firewall Rules / WAF) y una lista de dominios sospechosos. Si marcaste herramientas de bloqueo al abrir el caso (o las editaste después), "Generar reglas de bloqueo" solo produce esas; si no marcaste ninguna, las genera para las tres. **Nada se ejecuta**: las aplicas tú mismo en tu firewall, tu servidor o tu panel.
-5. **Informe**: línea de tiempo de la evidencia, todos los IOCs acumulados, y a quién reportar: el *abuse contact* del hosting del atacante (`whois <ip>`), el CSIRT nacional (**colCERT** en Colombia, más la Policía Nacional - Centro Cibernético, para denuncia formal), o el CERT de tu país si no es Colombia. Incluye cómo preservar evidencia para una denuncia. El botón "Descargar PDF" genera un documento listo para adjuntar a esa denuncia o enviar al cliente.
-6. **Estados**: *Abierto → Contenido → Cerrado*. Un incidente cerrado no admite más evidencia, ni se le pueden cambiar los tipos, ni se puede reabrir.
+1. **Abrir el caso** (autorizador u operador): organización, quién reporta, severidad (`Crítico`, `Alto`, `Medio`, `Bajo`), qué está pasando, activos afectados y, opcionalmente, el **tipo de incidente** y las **herramientas de bloqueo** (`firewall`, `nginx`, `Cloudflare`, `DNS / Pi-hole`, `Filtro de correo Google Workspace / M365`). En incidentes auto-correlados puedes completar o corregir cliente y severidad con **"Editar datos / severidad"**.
+2. **Añadir evidencia con cadena de custodia (SHA-256)**: pega logs, cabeceras/texto de correo, enlaces sospechosos (`suspicious_url`), mensajes de WhatsApp/SMS (`sms_chat`), reportes de llamadas vishing (`call_report`) o alertas bancarias (`bank_alert`). La plataforma calcula automáticamente el **hash SHA-256 original**, persiste los patrones detectados, extrae IOCs (incluidos **teléfonos**) y redacta credenciales/tokens antes de guardar.
+3. **Tipo de incidente y protocolos guiados paso a paso**: soporta además de ataques de red/web/malware, **Fraude bancario y billeteras**, **Vishing / Smishing**, **SIM Swapping**, **Robo de WhatsApp**, **Robo de Facebook / Meta**, **Otras redes / correo personal**, **Fraude BEC** y **Malware móvil / APK / Spyware**. Cada tipo crítico abre un asistente interactivo paso a paso que permite guardar los pasos completados directo en la bitácora.
+4. **Bitácora de acciones reales y radicados**: registra llamadas al banco, bloqueos con operador móvil, reglas aplicadas o denuncias con su **número de radicado/ticket** y estado (*Pendiente / En curso / Ejecutada*). Todo queda incluido en el informe y PDF.
+5. **Plan de contención, Threat Intel y bloqueo directo en Cloudflare WAF**:
+   - Genera reglas listas para aplicar (`iptables.sh`, `ufw.sh`, `nginx-deny.conf`, `cloudflare-rule.json`, `dns-blocklist.txt`, `mail-filter-blocklist.txt`, `telefonos-bloqueo.txt` y `dominios-sospechosos.txt`).
+   - Enriquecimiento en vivo contra **URLhaus**, **RDAP** (edad del dominio) y **Spamhaus ZEN**.
+   - Si configuraste **Cloudflare WAF** en *Configuración*, un autorizador u operador puede pulsar **"Aplicar bloqueo en Cloudflare WAF"** tras confirmación humana explícita, registrando el ID de regla en la bitácora y auditoría.
+6. **Informe y cartas listas para enviar**: además del informe técnico en Markdown, JSON y **PDF**, genera con 1 clic borradores prellenados con IOCs, radicados y hashes SHA-256 para **Abuse / Takedown (Hosting/Registrador)**, **Reclamación formal a Banco / Operador móvil** y **Denuncia CAI Virtual / colCERT / Fiscalía**.
+7. **Estados y refresco en vivo**: *Abierto → Contenido → Cerrado*, con actualización automática cada 15 segundos para incidentes abiertos o correlacionados en tiempo real.
+
+## 6bis. Escudo Preventivo (Pre-ataque, Postura y Typosquatting)
+
+Disponible en el menú **Escudo Preventivo** (`#/prevencion`) para prevenir ataques antes de que ocurran:
+
+- **Verificador rápido pre-ataque** (herramienta MCP `threat_check`): analiza de forma 100% pasiva **enlaces/páginas web**, **correos**, **mensajes de WhatsApp/SMS**, **llamadas (vishing)** y **alertas bancarias**, calcula un puntaje de riesgo (`0–100`), explica las señales detectadas, recomienda acciones inmediatas, permite enriquecer IOCs en vivo (`ioc_enrich`) y escalar a un Incidente con 1 clic.
+- **Auditoría de Postura Preventiva**: evalúa a un cliente o persona en **28 controles ponderados** repartidos en 6 categorías (Correo, Páginas web, Banca/Billeteras, WhatsApp, Redes sociales y Telefonía/SIM Swapping), calcula el puntaje de madurez (`Crítico / Básico / Intermedio / Sólido`) y exporta un informe en **PDF**.
+- **Detector de dominios clonados (Typosquatting)** (herramienta MCP `typosquat_check`): genera variantes de suplantación de un dominio y consulta DNS pasivo (`A` y `MX`) para detectar dominios falsos activos capaces de enviar phishing.
+- **Guías de blindaje**: reglas prácticas de endurecimiento por categoría.
 
 Pídeselo a Claude, por ejemplo: «Analiza este log del incidente `<id>` y dime qué encuentra», «Genera el plan de contención con las IPs que ya encontramos» o «¿Qué tipo de incidente sugiere esta evidencia y qué opciones de bloqueo tiene?».
 
@@ -125,6 +129,10 @@ Todos son de solo lectura o de impacto mínimo. Ninguno explota vulnerabilidades
 
 ### Escritura de laboratorio (`lab_write_probe`)
 - **Modo**: solo laboratorio. Envía un POST inofensivo con un marcador. Cambia estado, por eso exige aprobación.
+
+### Dominios clonados / Typosquatting (`typosquat_audit`)
+- **Modo**: activo. **Objetivo**: dominio (o URL con dominio).
+- **Qué revisa**: genera variantes de suplantación (cambio de TLD, señuelos, homógrafos, errores de tecleo) y verifica por DNS pasivo (`A` y `MX`) cuáles están activas y con capacidad de enviar correos falsos. (ATT&CK T1583.001)
 
 ## 8. Módulo de IA dentro de la plataforma (además de MCP)
 
@@ -198,30 +206,34 @@ La herramienta **no ataca**: encuentra las condiciones que los atacantes aprovec
 | Acceso roto / mala configuración (A01, A02) | Cabeceras, métodos, archivos expuestos, CORS, configuración | Mínimo privilegio, endurecimiento, no exponer paneles ni archivos internos |
 | Fallos criptográficos (A04) | Auditoría TLS, análisis de configuración | TLS 1.2+/1.3, certificados vigentes, HSTS, no guardar secretos en texto claro |
 | Fallos de autenticación y sesión (A07) | Cookies (Secure/HttpOnly/SameSite) | MFA, contraseñas largas, bloqueo de intentos, cookies seguras |
-| Suplantación y phishing (ATT&CK T1566) | SPF, DKIM, DMARC, MTA-STS | DMARC en `reject`, SPF con `-all`, formación de usuarios |
+| Suplantación, phishing, vishing y smishing (ATT&CK T1566) | `dns_email_audit`, `typosquat_audit`, Escudo Preventivo (`threat_check`, `typosquat_check`) | DMARC en `reject`, SPF `-all`, palabra clave contra vishing, no compartir OTP |
+| Fraude bancario, WhatsApp, redes y SIM Swapping | Analizadores dedicados + protocolos paso a paso + auditoría de postura (28 controles) | Topes diarios, 2FA por app/Passkey (no SMS), PIN de SIM y bloqueo anti-portabilidad |
 | Cadena de suministro (A03) | SBOM + cruce con vulnerabilidades conocidas (ver §8bis) | Fijar versiones, revisar dependencias, firmar artefactos |
-| Inyección y XSS (A05, CWE-79, CWE-89) | Solo defensas indirectas (CSP, cabeceras) | Consultas parametrizadas, escape de salida, CSP; pruebas en laboratorio con permiso |
-| Registro y alertas (A09) | *Próximo lote* (análisis de logs) | Registrar eventos de seguridad y alertar |
+| Inyección y XSS (A05, CWE-79, CWE-89) | Defensas indirectas (CSP, cabeceras) + detección en logs de incidentes | Consultas parametrizadas, escape de salida, CSP; WAF |
+| Registro, alertas y correlación (A09) | Análisis de logs + webhook firmado + Wazuh/Fail2ban + correlación en 60 min | Registrar eventos de seguridad y alertar en tiempo real |
 | API: autorización a nivel de objeto/función (API1, API5) | No se prueba de forma automática | Revisión de código, pruebas con cuentas de prueba autorizadas |
 | Exposición de red (ATT&CK Reconocimiento) | Puertos TCP | Cerrar puertos innecesarios, segmentar |
 | Denegación de servicio, fuerza bruta, malware, ransomware, movimiento lateral, exfiltración | **Fuera de alcance por diseño** | Copias aisladas, segmentación, EDR, límites de tasa, MFA, monitoreo |
 
 **Por qué hay cosas fuera de alcance**: son técnicas que dañan o que requieren explotar. La herramienta mantiene límites duros: sin denegación de servicio, sin cargas destructivas, sin extraer datos reales, sin persistencia ni movimiento lateral.
 
-## 10. Cómo pedírselo a Claude
+## 10. Cómo usar las herramientas por MCP
 
-Dile qué evaluación usar (su ID está en la dirección de la página). Ejemplos:
+Al conectarte a `/mcp` (por OAuth o Bearer `ESC_HTTP_TOKEN`) o por stdio, tu cliente MCP descubre automáticamente todas las herramientas (`tools/list`):
 
+- **Prevención y Threat Intel:** `threat_check`, `typosquat_check`, `ioc_enrich`.
+- **Evaluaciones:** `assessment_create` (solo `authorizer`), `scope_validate`, `scan_initiate`, `scan_stop`, `supply_chain_analyze`, `finding_create`, `report_generate`.
+- **Incidentes:** `incident_open` (solo humano), `incident_evidence_analyze`, `incident_types_set`, `incident_targets_set`, `incident_contain_plan`, `incident_report`.
+
+Ejemplos en lenguaje natural:
+- «Verifica con `threat_check` si este enlace/mensaje de WhatsApp es peligroso: …»
+- «Revisa con `typosquat_check` qué dominios clonados existen para `misitio.com`.»
+- «Enriquece con `ioc_enrich` esta IP/URL contra URLhaus y RDAP.»
 - «Valida con `scope_validate` si `https://misitio.com/` está en el alcance de la evaluación `<id>`.»
-- «Revisa las cabeceras de seguridad de `https://misitio.com/`.»
-- «Audita el TLS y el certificado de `misitio.com`.»
-- «Comprueba SPF, DKIM y DMARC de `misitio.com`.»
-- «Busca archivos sensibles expuestos en `https://misitio.com/`.»
-- «Analiza esta configuración de nginx: …» (modo pasivo, sin red)
-- «Registra como hallazgo lo que encontraste, separando hechos de hipótesis.»
-- «Genera el informe de la evaluación.»
+- «Audita TLS, cabeceras y DNS/correo de `misitio.com` y registra los hallazgos.»
+- «Analiza este log/correo en el incidente `<id>` y genera el plan de contención.»
 
-En modo activo, Claude te dirá que hay un plan pendiente. Apruébalo en la consola y pásale el token.
+En modo activo, el agente te dirá que hay un plan pendiente. Apruébalo en la consola y pásale el token (o ejecútalo directo desde la pestaña *Ejecutar escaneos*).
 
 ## 11. Triaje, severidad e informes
 

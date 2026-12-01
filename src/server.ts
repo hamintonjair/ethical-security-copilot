@@ -34,7 +34,18 @@ export function createServer(deps: ServerDeps) {
   const policy = deps.policy ?? new PolicyEngine(store, { manifests: new Map([...modules].map(([k, m]) => [k, m.manifest])) });
   const gateway = new Gateway(policy);
   const running: RunRegistry = deps.runs ?? new Map();
-  const server = new McpServer({ name: "ethical-security-copilot", version: "0.1.0" });
+  const server = new McpServer(
+    { name: "ethical-security-copilot", version: "0.1.0" },
+    {
+      instructions: [
+        "Ethical Security Copilot (MCP) — defensa activa, prevención pre-ataque y auditoría técnica autorizada.",
+        "1) Prevención y Threat Intel (sin crear incidente): threat_check (analiza URLs, correos, WhatsApp/SMS, llamadas vishing o alertas bancarias), typosquat_check (dominios clonados activos en DNS/MX), ioc_enrich (URLhaus, RDAP, Spamhaus ZEN).",
+        "2) Evaluaciones autorizadas: scope_validate → scan_initiate (en modo activo devuelve pending_approval; requiere planId + approvalToken aprobados por humano) → finding_create → report_generate. Nunca excedas el alcance ni uses scan_stop salvo emergencia.",
+        "3) Incidentes (ataque en curso): incident_evidence_analyze (logs, correos, URLs, WhatsApp/SMS, llamadas, alertas bancarias; guarda SHA-256 forense y sugiere tipos) → incident_types_set / incident_targets_set (solo con confirmación humana) → incident_contain_plan (reglas firewall, nginx, Cloudflare, DNS, filtro de correo, teléfonos) → incident_report.",
+        "Límite estricto: cerrar el paso, nunca contraatacar ni acceder a cuentas o redes externas sin autorización.",
+      ].join("\n"),
+    },
+  );
 
   /** Permiso por rol: el rol lo fija quien lanza el servidor, nunca el cliente/LLM. */
   const allowed = async (tool: string, assessmentId?: string) => {

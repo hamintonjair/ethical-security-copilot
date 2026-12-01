@@ -73,15 +73,24 @@ El servidor MCP acepta, además del token fijo `ESC_HTTP_TOKEN`, OAuth 2.1 con P
 
 ## Módulos y manual
 
-Módulos incluidos: `config_audit`, `tcp_port_check`, `http_header_audit`, `tls_audit`, `cookie_audit`, `cors_audit`, `http_methods_audit`, `dns_email_audit`, `exposed_files_audit` y `lab_write_probe`. Todos son de solo lectura o de impacto mínimo y pasan por el Gateway (alcance, ventana, ritmo, kill switch).
+Módulos de evaluación incluidos: `config_audit`, `tcp_port_check`, `http_header_audit`, `tls_audit`, `cookie_audit`, `cors_audit`, `http_methods_audit`, `dns_email_audit`, `exposed_files_audit`, `typosquat_audit` y `lab_write_probe`. Todos son de solo lectura o de impacto mínimo y pasan por el Gateway (alcance, ventana, ritmo, kill switch). Desde la consola web, la pestaña **Ejecutar escaneos** permite lanzarlos con aprobación humana integrada y botón de auditoría completa.
 
-El manual de uso (conceptos, flujo, catálogo de módulos, mapa de cobertura frente a OWASP/MITRE, solución de problemas) está en [`web/manual.md`](web/manual.md) y en el menú **Manual** de la consola.
+El manual de uso (conceptos, flujo, catálogo de módulos, herramientas MCP, mapa de cobertura frente a OWASP/MITRE, solución de problemas) está en [`web/manual.md`](web/manual.md) y en el menú **Manual** de la consola.
+
+## Escudo Preventivo, Postura y Threat Intel
+
+Módulo pre-ataque (`#/prevencion`) y herramientas MCP dedicadas (`threat_check`, `typosquat_check`, `ioc_enrich`):
+- **Verificador rápido pre-ataque:** analiza enlaces/páginas web, correos, mensajes de WhatsApp/SMS, llamadas (vishing) y alertas bancarias; calcula puntaje de riesgo (`0–100`), extrae IOCs (incluidos teléfonos) y permite escalar a Incidente en 1 clic.
+- **Auditoría de Postura Preventiva:** 28 controles ponderados en 6 categorías (correo, web, banca/billeteras, WhatsApp, redes sociales, telefonía/SIM Swapping) persistidos en `public.prevention_audits` con reporte **PDF**.
+- **Detector de Typosquatting & Threat Intel:** consulta DNS pasivo (`A` y `MX`) de variantes clonadas y enriquece IPs/dominios/URLs en vivo contra **URLhaus**, **RDAP** y **Spamhaus ZEN**.
 
 ## Incidentes: Respuesta a Incidentes / Defensa Activa
 
 Sesión aparte de las evaluaciones, para cuando la organización está siendo atacada ahora mismo. Analiza evidencia que tú aportas (logs, cabeceras de correo) para extraer IOCs y patrones de ataque, genera reglas de contención (iptables, ufw, nginx, Cloudflare) y el informe del caso con guía de a quién reportarlo. No toca ninguna red: las reglas se generan para que el propio equipo las aplique en su infraestructura.
 
-Herramientas MCP: `incident_open` (solo autorizador/operador), `incident_types_set`, `incident_targets_set`, `incident_evidence_analyze`, `incident_contain_plan`, `incident_report`.
+Herramientas MCP: `incident_open` (solo autorizador/operador), `incident_types_set`, `incident_targets_set`, `incident_evidence_analyze`, `incident_contain_plan`, `incident_report` (además de `threat_check`, `typosquat_check` e `ioc_enrich`).
+
+**Operación real en Incidentes:** cada evidencia calcula y guarda su **hash SHA-256 forense** y persiste los patrones detectados; soporta tipos especializados (`banking_financial_fraud`, `vishing_smishing`, `sim_swapping`, `social_media_takeover`, `bec_social_engineering`, `mobile_malware_spyware`, `whatsapp_account_takeover`, `facebook_account_takeover`, etc.), **bitácora de acciones reales y radicados** (`public.incident_actions`), cartas listas para **Abuse/Takedown**, **Banco/Operador** y **CAI Virtual/colCERT**, reglas ampliadas para **DNS (`dns_blocklist`)**, **filtro de correo (`mail_filter`)** y **teléfonos**, y **bloqueo directo de IPs en Cloudflare WAF** con confirmación humana explícita (`public.cloudflare_config`).
 
 **Herramientas de bloqueo disponibles.** Igual que el tipo de incidente, el caso puede marcar (al abrirlo o después con "Marcar / editar herramientas de bloqueo") cuáles herramientas de contención tiene el equipo: firewall/`iptables`-`ufw`, Nginx o Cloudflare. Es solo una preselección — si no se marca ninguna, el plan de contención se genera igualmente para las tres; si se marcan una o varias, "Generar reglas de bloqueo" solo produce esas. Nunca se aplica nada por sí sola.
 
