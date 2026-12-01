@@ -4,6 +4,7 @@ import type http from "node:http";
 import type { AddressInfo } from "node:net";
 import { Store } from "../src/store.js";
 import { Auth } from "../src/web/auth.js";
+import { hotp } from "../src/web/totp.js";
 import { createHttpApp } from "../src/http.js";
 
 const KEY = Buffer.from("web-signing-key-web-signing-key-1234");
@@ -482,4 +483,51 @@ test("aislamiento por cliente (organization): cada empresa ve solo lo suyo, su a
   assert.equal((await cliA.call("GET", "/api/integrations")).status, 403);
   assert.equal((await cliA.call("POST", "/api/audit/verify")).status, 403);
   assert.equal((await cliA.call("POST", "/api/killswitch", { reason: "intento global" })).status, 403);
+});
+
+test("2FA / TOTP: configuración, códigos de respaldo de un solo uso, login MFA_REQUIRED y reset por autorizador", async () => {
+  const ana = await as("ana");
+  const u = await ana.call("POST", "/api/users", { username: "mfa_user", role: "analyst", password: PW });
+  assert.equal(u.status, 200);
+  const c = new Client();
+  assert.equal((await c.login("mfa_user")).status, 200);
+  assert.equal((await c.call("POST", "/api/password", { current: PW, next: PW + "-2" })).status, 200);
+
+  // Setup y activación
+  const setup = await c.call("POST", "/api/me/totp/setup");
+  assert.equal(setup.status, 200);
+  assert.ok(setup.json.secret && setup.json.otpauthUri.startsWith("otpauth://totp/"));
+  assert.equal((await c.call("POST", "/api/me/totp/enable", { code: "000000" })).status, 400);
+
+  const validCode = hotp(setup.json.secret, Math.floor(Date.now() / 1000 / 30));
+  const enabled = await c.call("POST", "/api/me/totp/enable", { code: validCode });
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.json));
+  assert.equal(enabled.json.recoveryCodes.length, 8);
+
+  // Login sin código -> 401 MFA_REQUIRED
+  const c2 = new Client();
+  const noCode = await c2.login("mfa_user", PW + "-2");
+  assert.equal(noCode.status, 401);
+  assert.equal(noCode.json.error, "MFA_REQUIRED");
+
+  // Login con TOTP válido -> 200
+  const okMfa = await c2.call("POST", "/api/login", { username: "mfa_user", password: PW + "-2", totpCode: validCode });
+  assert.equal(okMfa.status, 200);
+  assert.equal(okMfa.json.user.totpEnabled, true);
+
+  // Login con código de respaldo (un solo uso) -> 200 la primera vez, 401 la segunda
+  const recCode = enabled.json.recoveryCodes[0];
+  const c3 = new Client();
+  assert.equal((await c3.call("POST", "/api/login", { username: "mfa_user", password: PW + "-2", totpCode: recCode })).status, 200);
+  const c4 = new Client();
+  const reuse = await c4.call("POST", "/api/login", { username: "mfa_user", password: PW + "-2", totpCode: recCode });
+  assert.equal(reuse.status, 401);
+  assert.equal(reuse.json.error, "MFA_REQUIRED");
+
+  // Autorizador puede restablecer 2FA del usuario
+  assert.equal((await ana.call("POST", `/api/users/${u.json.id}/reset-totp`)).status, 200);
+  const c5 = new Client();
+  const afterReset = await c5.login("mfa_user", PW + "-2");
+  assert.equal(afterReset.status, 200);
+  assert.equal(afterReset.json.user.totpEnabled, false);
 });

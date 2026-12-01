@@ -1,12 +1,13 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual, createHash } from "node:crypto";
 import { promisify } from "node:util";
 import type { Store } from "../store.js";
+import { buildOtpauthUri, generateRecoveryCodes, generateTotpSecret, verifyRecoveryCode, verifyTotpCode } from "./totp.js";
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number, o: { N: number; r: number; p: number; maxmem: number }) => Promise<Buffer>;
 
 export const WEB_ROLES = ["authorizer", "operator", "analyst", "auditor"] as const;
 export type WebRole = (typeof WEB_ROLES)[number];
-export interface WebUser { id: string; username: string; displayName: string; role: WebRole; organization: string | null; mustChange: boolean; disabled: boolean }
+export interface WebUser { id: string; username: string; displayName: string; role: WebRole; organization: string | null; mustChange: boolean; disabled: boolean; totpEnabled: boolean }
 export interface Session { id: string; csrf: string; user: WebUser }
 
 const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
@@ -51,7 +52,7 @@ const normOrgInput = (s?: string | null): string | null => {
   const t = (s ?? "").trim().slice(0, 200);
   return t ? t : null;
 };
-const toUser = (r: any): WebUser => ({ id: r.id, username: r.username, displayName: r.display_name, role: r.role, organization: (r.organization ?? null) as string | null, mustChange: r.must_change, disabled: r.disabled });
+const toUser = (r: any): WebUser => ({ id: r.id, username: r.username, displayName: r.display_name, role: r.role, organization: (r.organization ?? null) as string | null, mustChange: r.must_change, disabled: r.disabled, totpEnabled: !!r.totp_enabled });
 const USERNAME_RE = /^[a-z0-9._-]{3,40}$/;
 
 export class Auth {
@@ -129,9 +130,56 @@ export class Auth {
     return { ok: true };
   }
 
+  /* ---------- 2FA / TOTP ---------- */
+  async beginTotpSetup(user: WebUser): Promise<{ ok: true; secret: string; otpauthUri: string } | { ok: false; error: string }> {
+    const row = (await this.db.query("select totp_enabled from public.users where id=$1", [user.id]))[0];
+    if (!row) return { ok: false, error: "Usuario no encontrado." };
+    if (row.totp_enabled) return { ok: false, error: "El 2FA ya está activado. Desactívalo primero si deseas cambiar la clave." };
+    const secret = generateTotpSecret();
+    await this.db.query("update public.users set totp_secret_enc=$2 where id=$1", [user.id, this.store.sealSecret(secret)]);
+    return { ok: true, secret, otpauthUri: buildOtpauthUri(secret, user.username) };
+  }
+
+  async enableTotp(user: WebUser, code: string): Promise<{ ok: true; recoveryCodes: string[] } | { ok: false; error: string }> {
+    const row = (await this.db.query("select totp_secret_enc, totp_enabled from public.users where id=$1", [user.id]))[0];
+    if (!row?.totp_secret_enc) return { ok: false, error: "Primero genera una clave 2FA." };
+    if (row.totp_enabled) return { ok: false, error: "El 2FA ya está activado." };
+    const secret = this.store.unsealSecret(row.totp_secret_enc);
+    if (!verifyTotpCode(secret, code)) return { ok: false, error: "El código de 6 dígitos no es válido. Verifica la hora de tu dispositivo." };
+    const { codes, hashes } = generateRecoveryCodes(8);
+    await this.db.query("update public.users set totp_enabled=true, totp_recovery_hashes=$2::jsonb where id=$1", [user.id, JSON.stringify(hashes)]);
+    await this.store.audit({ actor: user.username, role: user.role, action: "auth:totp_enabled" });
+    return { ok: true, recoveryCodes: codes };
+  }
+
+  async disableTotp(user: WebUser, currentPassword: string, code: string, keepSessionId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const row = (await this.db.query("select password_hash, totp_secret_enc, totp_enabled, totp_recovery_hashes from public.users where id=$1", [user.id]))[0];
+    if (!row || !(await verifyPassword(currentPassword, row.password_hash))) return { ok: false, error: "La contraseña actual no es correcta." };
+    if (row.totp_enabled && row.totp_secret_enc) {
+      const secret = this.store.unsealSecret(row.totp_secret_enc);
+      const hashes = Array.isArray(row.totp_recovery_hashes) ? row.totp_recovery_hashes : [];
+      if (!verifyTotpCode(secret, code) && !verifyRecoveryCode(code, hashes).ok) {
+        return { ok: false, error: "Código 2FA o código de respaldo inválido." };
+      }
+    }
+    await this.db.query("update public.users set totp_enabled=false, totp_secret_enc=null, totp_recovery_hashes='[]'::jsonb where id=$1", [user.id]);
+    await this.db.query("delete from public.sessions where user_id=$1 and id<>$2", [user.id, keepSessionId]);
+    await this.store.audit({ actor: user.username, role: user.role, action: "auth:totp_disabled" });
+    return { ok: true };
+  }
+
+  async resetTotp(id: string, by: { actor: string; role: "authorizer" }): Promise<{ ok: true } | { ok: false; error: string }> {
+    const cur = (await this.db.query("select username from public.users where id=$1", [id]))[0];
+    if (!cur) return { ok: false, error: "Usuario no encontrado." };
+    await this.db.query("update public.users set totp_enabled=false, totp_secret_enc=null, totp_recovery_hashes='[]'::jsonb where id=$1", [id]);
+    await this.db.query("delete from public.sessions where user_id=$1", [id]);
+    await this.store.audit({ ...by, action: "auth:totp_reset", payload: { target: cur.username } });
+    return { ok: true };
+  }
+
   /* ---------- Inicio de sesión ---------- */
   /** Mensaje idéntico para usuario inexistente, contraseña errónea, cuenta bloqueada o deshabilitada. */
-  async login(username: string, password: string, ctx: { ip?: string; userAgent?: string }): Promise<{ ok: true; token: string; session: Session } | { ok: false }> {
+  async login(username: string, password: string, ctx: { ip?: string; userAgent?: string; totpCode?: string }): Promise<{ ok: true; token: string; session: Session } | { ok: false; mfaRequired?: boolean; error?: string }> {
     const name = username.trim().toLowerCase().slice(0, 40);
     const u = (await this.db.query("select * from public.users where username=$1", [name]))[0];
     const locked = !!u && u.locked_until && new Date(u.locked_until).getTime() > Date.now();
@@ -145,6 +193,28 @@ export class Auth {
       }
       await this.store.audit({ actor: name || "?", role: "auditor", action: "auth:login_failed", payload: { reason: !u ? "unknown" : locked ? "locked" : u.disabled ? "disabled" : "bad_password", ip: ctx.ip } });
       return { ok: false };
+    }
+    if (u.totp_enabled && u.totp_secret_enc) {
+      const code = (ctx.totpCode ?? "").trim();
+      if (!code) return { ok: false, mfaRequired: true, error: "Ingresa el código de 6 dígitos de tu app autenticadora (o un código de respaldo)." };
+      const secret = this.store.unsealSecret(u.totp_secret_enc);
+      let mfaOk = verifyTotpCode(secret, code);
+      if (!mfaOk) {
+        const hashes = Array.isArray(u.totp_recovery_hashes) ? u.totp_recovery_hashes : [];
+        const rec = verifyRecoveryCode(code, hashes);
+        if (rec.ok) {
+          mfaOk = true;
+          await this.db.query("update public.users set totp_recovery_hashes=$2::jsonb where id=$1", [u.id, JSON.stringify(rec.remaining)]);
+          await this.store.audit({ actor: u.username, role: u.role, action: "auth:totp_recovery_used", payload: { remaining: rec.remaining.length } });
+        }
+      }
+      if (!mfaOk) {
+        const fails = Number(u.failed_attempts) + 1;
+        const lockMs = fails >= MAX_FAILS ? Math.min(15 * 60_000, 60_000 * 2 ** (fails - MAX_FAILS)) : 0;
+        await this.db.query("update public.users set failed_attempts=$2, locked_until=$3 where id=$1", [u.id, fails, lockMs ? new Date(Date.now() + lockMs).toISOString() : null]);
+        await this.store.audit({ actor: u.username, role: u.role, action: "auth:login_failed", payload: { reason: "bad_totp", ip: ctx.ip } });
+        return { ok: false, mfaRequired: true, error: "Código 2FA inválido." };
+      }
     }
     await this.db.query("update public.users set failed_attempts=0, locked_until=null, last_login=now() where id=$1", [u.id]);
     const token = randomBytes(32).toString("base64url");

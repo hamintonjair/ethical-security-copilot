@@ -50,18 +50,23 @@ export async function usersView(ctx) {
     await run(api("POST", `/api/users/${u.id}/update`, { disabled: !u.disabled }), u.disabled ? "Usuario habilitado." : "Usuario deshabilitado.");
   };
   const unlock = (u) => run(api("POST", `/api/users/${u.id}/update`, { unlock: true }), "Cuenta desbloqueada.");
+  const resetTotp = async (u) => {
+    if (!(await confirmDialog({ title: `Restablecer 2FA de ${u.username}`, danger: true, confirm: "Restablecer 2FA", body: h("p", { class: "muted" }, "Se desactivará su 2FA y se cerrarán sus sesiones abiertas. Deberá configurarlo de nuevo en Mi cuenta.") }))) return;
+    await run(api("POST", `/api/users/${u.id}/reset-totp`), "2FA restablecido.");
+  };
 
   const isLocked = (u) => u.lockedUntil && new Date(u.lockedUntil) > new Date();
   const rows = users.map((u) => h("tr", {},
     h("td", {}, h("strong", {}, u.username), u.displayName ? h("div", { class: "muted" }, u.displayName) : null, u.id === ctx.me.user.id ? h("div", { class: "muted" }, "Eres tú") : null),
     h("td", {}, u.organization ? seal(u.organization, "ok") : seal("Global", "mute")),
-    h("td", {}, ROLE[u.role] ?? u.role),
+    h("td", {}, ROLE[u.role] ?? u.role, u.totpEnabled ? h("div", {}, seal("2FA", "ok")) : null),
     h("td", {}, u.disabled ? seal("Deshabilitado", "bad") : isLocked(u) ? seal("Bloqueado", "warn") : u.mustChange ? seal("Cambio pendiente", "warn") : seal("Activo", "ok")),
     h("td", {}, fmtDate(u.lastLogin)),
     h("td", {}, h("div", { class: "row" },
       h("button", { class: "btn small", onclick: () => role(u) }, "Rol"),
       isGlobal ? h("button", { class: "btn small", onclick: () => orgEdit(u) }, "Organización") : null,
       h("button", { class: "btn small", onclick: () => reset(u) }, "Restablecer contraseña"),
+      u.totpEnabled && u.id !== ctx.me.user.id ? h("button", { class: "btn small", onclick: () => resetTotp(u) }, "Restablecer 2FA") : null,
       isLocked(u) ? h("button", { class: "btn small", onclick: () => unlock(u) }, "Desbloquear") : null,
       u.id !== ctx.me.user.id ? h("button", { class: `btn small ${u.disabled ? "" : "danger"}`, onclick: () => toggle(u) }, u.disabled ? "Habilitar" : "Deshabilitar") : null))));
   const guidePanel = panel("Guía de roles y organización", h("div", { class: "body stack" },

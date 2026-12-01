@@ -145,6 +145,21 @@ export function createApi(ctx: ApiCtx) {
     if (!r.ok) throw new HttpError(400, "PASSWORD", r.error);
     return { ok: true };
   });
+  route("POST", "/api/me/totp/setup", ALL, async ({ s }) => {
+    const r = await auth.beginTotpSetup(s.user);
+    if (!r.ok) throw new HttpError(400, "TOTP", r.error);
+    return { secret: r.secret, otpauthUri: r.otpauthUri };
+  });
+  route("POST", "/api/me/totp/enable", ALL, async ({ s, body }) => {
+    const r = await auth.enableTotp(s.user, String(body.code ?? ""));
+    if (!r.ok) throw new HttpError(400, "TOTP", r.error);
+    return { ok: true, recoveryCodes: r.recoveryCodes };
+  });
+  route("POST", "/api/me/totp/disable", ALL, async ({ s, body }) => {
+    const r = await auth.disableTotp(s.user, String(body.currentPassword ?? ""), String(body.code ?? ""), s.id);
+    if (!r.ok) throw new HttpError(400, "TOTP", r.error);
+    return { ok: true };
+  });
 
   /* ---------- Panel ---------- */
   route("GET", "/api/dashboard", CAN.read, async ({ s }) => {
@@ -392,6 +407,15 @@ export function createApi(ctx: ApiCtx) {
       if (!target || target.organization !== s.user.organization) throw new HttpError(404, "NOT_FOUND", "Usuario no encontrado.");
     }
     const r = await auth.resetPassword(params[0], String(body.password ?? ""), { actor: s.user.username, role: "authorizer" });
+    if (!r.ok) throw new HttpError(400, "USER", r.error);
+    return { ok: true };
+  });
+  route("POST", "/api/users/:id/reset-totp", CAN.users, async ({ s, params }) => {
+    if (!isGlobal(s)) {
+      const target = await auth.getUser(params[0]);
+      if (!target || target.organization !== s.user.organization) throw new HttpError(404, "NOT_FOUND", "Usuario no encontrado.");
+    }
+    const r = await auth.resetTotp(params[0], { actor: s.user.username, role: "authorizer" });
     if (!r.ok) throw new HttpError(400, "USER", r.error);
     return { ok: true };
   });
@@ -784,8 +808,11 @@ export function createApi(ctx: ApiCtx) {
       if (req.method === "POST" && path === "/api/login") {
         const b = await readJson(req);
         const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0].trim();
-        const r = await auth.login(String(b.username ?? ""), String(b.password ?? ""), { ip, userAgent: String(req.headers["user-agent"] ?? "") });
-        if (!r.ok) throw new HttpError(401, "CREDENTIALS", "Usuario o contraseña incorrectos, o la cuenta está bloqueada temporalmente.");
+        const r = await auth.login(String(b.username ?? ""), String(b.password ?? ""), { ip, userAgent: String(req.headers["user-agent"] ?? ""), totpCode: typeof b.totpCode === "string" ? b.totpCode : undefined });
+        if (!r.ok) {
+          if (r.mfaRequired) throw new HttpError(401, "MFA_REQUIRED", r.error ?? "Ingresa el código de 6 dígitos de tu app autenticadora.");
+          throw new HttpError(401, "CREDENTIALS", "Usuario o contraseña incorrectos, o la cuenta está bloqueada temporalmente.");
+        }
         return send(res, 200, { user: r.session.user, csrf: r.session.csrf, killSwitch: await store.killSwitchInfo(), aiEnabled: (await store.getAiConfig()).enabled, cloudflareEnabled: (await store.getCloudflareConfig()).enabled }, { "Set-Cookie": sessionCookie(req, r.token, 8 * 3600) });
       }
 

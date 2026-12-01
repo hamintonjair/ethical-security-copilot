@@ -22,6 +22,9 @@ export class Store {
     return new Store(await openDb(target), signingKey);
   }
   close() { return this.db.close(); }
+  private totpEncKey() { return createHash("sha256").update(Buffer.concat([this.signingKey, Buffer.from("totp-enc-v1")])).digest(); }
+  sealSecret(plain: string): string { return encryptSecret(plain, this.totpEncKey()); }
+  unsealSecret(enc: string): string { return decryptSecret(enc, this.totpEncKey()); }
   /** Comprobación de disponibilidad: consulta mínima, no devuelve datos. */
   async ping(): Promise<boolean> {
     try { await this.db.query("select 1"); return true; }

@@ -24,17 +24,25 @@ function loginScreen(notice) {
   const err = h("p", { class: "err", role: "alert", hidden: !notice }, notice ?? "");
   const user = h("input", { id: "u", type: "text", autocomplete: "username", required: true, autocapitalize: "none", spellcheck: "false" });
   const pass = h("input", { id: "p", type: "password", autocomplete: "current-password", required: true });
+  const totp = h("input", { id: "totp", type: "text", autocomplete: "one-time-code", inputmode: "numeric", placeholder: "123456 o código de respaldo" });
+  const mfaBox = h("div", { class: "field", hidden: true }, h("label", { for: "totp" }, "Código 2FA"), totp, h("span", { class: "hint" }, "Ingresa el código de 6 dígitos de tu app autenticadora o un código de respaldo."));
   const btn = h("button", { type: "submit", class: "btn primary" }, "Entrar");
   const form = h("form", { onsubmit: async (e) => {
     e.preventDefault(); btn.disabled = true; err.hidden = true;
     try {
-      const r = await api("POST", "/api/login", { username: user.value, password: pass.value });
+      const payload = { username: user.value, password: pass.value };
+      if (!mfaBox.hidden && totp.value.trim()) payload.totpCode = totp.value.trim();
+      const r = await api("POST", "/api/login", payload);
       setCsrf(r.csrf); ctx.me = r; ctx.kill = r.killSwitch; ctx.aiEnabled = r.aiEnabled; ctx.cloudflareEnabled = r.cloudflareEnabled; shell();
-    } catch (ex) { err.textContent = ex.message; err.hidden = false; pass.value = ""; pass.focus(); }
+    } catch (ex) {
+      err.textContent = ex.message; err.hidden = false;
+      if (ex.code === "MFA_REQUIRED") { mfaBox.hidden = false; totp.value = ""; totp.focus(); }
+      else { pass.value = ""; pass.focus(); }
+    }
     finally { btn.disabled = false; }
   } },
     h("div", { class: "field" }, h("label", { for: "u" }, "Usuario"), user),
-    h("div", { class: "field" }, h("label", { for: "p" }, "Contraseña"), pass), err, btn);
+    h("div", { class: "field" }, h("label", { for: "p" }, "Contraseña"), pass), mfaBox, err, btn);
   root.replaceChildren(h("main", { class: "login" },
     h("section", { class: "lead" },
       h("div", {}, h("p", { class: "brand" }, "Ethical Security Copilot"), h("h1", {}, "Prevención, defensa activa y auditoría bajo control humano."),
