@@ -287,6 +287,11 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 10px; margin-to
 .manual ul, .manual ol { padding-left: 1.3rem; }
 .manual code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .88em; background: rgba(38, 47, 147, .08); padding: .05em .35em; border-radius: 3px; }
 .manual .table-wrap { margin: .8rem 0; background: var(--surface, #fff); border: 1px solid var(--line, #cfd6de); border-radius: 6px; }
+.manual-fig { margin: 1.1rem 0 1.4rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 10px; box-shadow: var(--shadow-sm, 0 1px 3px rgba(0,0,0,.06)); }
+.manual-fig img { display: block; width: 100%; height: auto; border-radius: var(--r); cursor: zoom-in; border: 1px solid var(--line); }
+.manual-fig figcaption { margin-top: 8px; font-size: 13px; color: var(--ink-2); text-align: center; }
+.manual-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+.manual-nav .btn.active { background: var(--stamp); color: #fff; border-color: var(--stamp); }
 
 /* Respuestas del Asistente de IA (formateadas) e historial de preguntas/respuestas */
 .md { line-height: 1.55; }
