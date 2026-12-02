@@ -59,6 +59,8 @@ Para cuando a la organización o titular lo están atacando **ahora mismo**. Man
 
 ## 6. Evaluaciones, planes y reportes
 
+![Detalle de Evaluación: alcance autorizado, ciclo de vida, escaneos, planes, hallazgos e informe](/app/manual/06-evaluaciones.png)
+
 1. **Nueva evaluación**: define organización, responsable, modos (*Pasivo*, *Laboratorio*, *Activo controlado*), alcance exacto (IP, CIDR, dominio o URL), exclusiones, ventana de tiempo, ritmo y módulos permitidos.
 2. **Ciclo de vida**: *Validar alcance → Pasar a planificación → Aprobar*. La autorización queda firmada criptográficamente.
 3. **Ejecución y planes**: en modo pasivo se ejecuta directo; en modo activo o con cambio de estado, se genera un **plan pendiente** que un humano debe aprobar para emitir el token de un solo uso.
