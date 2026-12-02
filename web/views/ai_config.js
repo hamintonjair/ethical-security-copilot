@@ -350,6 +350,57 @@ function cloudflarePanel(ctx, initial, orgs = []) {
     rulesBox));
 }
 
+function mcpGuidePanel() {
+  const mcpUrl = `${window.location.origin}/mcp`;
+  const cursorJson = JSON.stringify({
+    mcpServers: {
+      "ethical-security-copilot": {
+        url: mcpUrl,
+        headers: { Authorization: "Bearer <ESC_HTTP_TOKEN>" },
+      },
+    },
+  }, null, 2);
+  const geminiJson = JSON.stringify({
+    mcpServers: {
+      "ethical-security-copilot": {
+        httpUrl: mcpUrl,
+        headers: { Authorization: "Bearer <ESC_HTTP_TOKEN>" },
+      },
+    },
+  }, null, 2);
+
+  return panel("Conectar una IA externa por MCP (Claude, ChatGPT, Gemini, Cursor…)", h("div", { class: "body stack" },
+    h("p", { class: "muted" }, "Además del módulo de IA interno, puedes conectar cualquier cliente compatible con MCP remoto (Streamable HTTP) al endpoint de esta instancia. La IA conectada opera siempre con el rol restringido 'agent': propone planes y analiza evidencia, pero nunca aprueba ejecuciones ni abre/cierra incidentes sin confirmación humana."),
+    h("div", { class: "row" },
+      h("strong", {}, "Endpoint MCP: "),
+      h("code", {}, mcpUrl),
+      h("button", { type: "button", class: "btn small", onclick: () => copyText(mcpUrl, "URL MCP copiada.") }, "Copiar URL MCP")),
+    h("details", {},
+      h("summary", {}, "Claude (claude.ai / Claude Desktop — OAuth 2.1 recomendado)"),
+      h("div", { class: "stack" },
+        h("p", {}, "1. En Claude ve a Configuración / Conectores → Agregar conector personalizado."),
+        h("p", {}, "2. Pega la URL ", h("code", {}, mcpUrl), " (no pongas token manual; usa OAuth)."),
+        h("p", {}, "3. Se abrirá esta consola en ", h("code", {}, "/app/#/autorizar"), " para que inicies sesión con un usuario Autorizador y apruebes la conexión."))),
+    h("details", {},
+      h("summary", {}, "ChatGPT (Conectores / Apps MCP — OAuth 2.1)"),
+      h("div", { class: "stack" },
+        h("p", {}, "1. En ChatGPT (planes con conectores MCP / modo desarrollador) ve a Configuración → Conectores → Crear."),
+        h("p", {}, "2. Pega la URL ", h("code", {}, mcpUrl), " y selecciona autenticación OAuth."),
+        h("p", {}, "3. Inicia sesión con tu usuario Autorizador para emitir el token PKCE con rol 'agent'."))),
+    h("details", {},
+      h("summary", {}, "Cursor / Windsurf / VS Code / Antigravity (JSON con Token Bearer)"),
+      h("div", { class: "stack" },
+        h("p", {}, "Reemplaza ", h("code", {}, "<ESC_HTTP_TOKEN>"), " por el valor de la variable ", h("code", {}, "ESC_HTTP_TOKEN"), " configurada en Render:"),
+        h("pre", {}, cursorJson),
+        h("div", {}, h("button", { type: "button", class: "btn small", onclick: () => copyText(cursorJson, "Configuración JSON copiada.") }, "Copiar JSON")))),
+    h("details", {},
+      h("summary", {}, "Gemini CLI (~/.gemini/settings.json con Token Bearer)"),
+      h("div", { class: "stack" },
+        h("p", {}, "Agrega este bloque en ", h("code", {}, "~/.gemini/settings.json"), " reemplazando ", h("code", {}, "<ESC_HTTP_TOKEN>"), ":"),
+        h("pre", {}, geminiJson),
+        h("div", {}, h("button", { type: "button", class: "btn small", onclick: () => copyText(geminiJson, "Configuración Gemini CLI copiada.") }, "Copiar JSON"))))));
+}
+
 export async function aiConfigView(ctx) {
   const isGlobal = !ctx.me.user.organization;
   if (!isGlobal) {
@@ -468,6 +519,7 @@ export async function aiConfigView(ctx) {
       status, err,
       h("div", { class: "row" }, h("button", { class: "btn primary", onclick: save }, "Guardar"), h("button", { class: "btn", type: "button", onclick: test }, "Probar conexión")),
       testOut)),
+    mcpGuidePanel(),
     alertsPanel(ctx, acfg, orgs), cloudflarePanel(ctx, cfcfg, orgs), integrationsPanel(integrations)) };
 }
 
