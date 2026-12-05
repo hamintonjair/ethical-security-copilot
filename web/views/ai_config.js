@@ -404,13 +404,34 @@ function mcpGuidePanel() {
 export async function aiConfigView(ctx) {
   const isGlobal = !ctx.me.user.organization;
   if (!isGlobal) {
-    let acfg, cfcfg;
-    try { [acfg, cfcfg] = await Promise.all([api("GET", "/api/alerts/config"), api("GET", "/api/cloudflare/config")]); }
+    let acfg, cfcfg, ints;
+    try { [acfg, cfcfg, ints] = await Promise.all([api("GET", "/api/alerts/config"), api("GET", "/api/cloudflare/config"), api("GET", "/api/integrations")]); }
     catch (e) { return { crumb: "Configuración", node: errorBox(e) }; }
+    const roSources = panel("Fuentes de seguridad y eventos recibidos", h("div", { class: "body stack" },
+      h("p", { class: "muted" }, "Vista de solo lectura de las fuentes externas (Wazuh, Fail2ban, Cloudflare, webhooks) y eventos atribuidos a tu organización."),
+      (ints.integrations ?? []).length
+        ? h("div", { class: "table-wrap" }, h("table", {},
+            h("thead", {}, h("tr", {}, ["Fuente", "Proveedor", "Estado", "Actualizada"].map((t) => h("th", {}, t)))),
+            h("tbody", {}, ints.integrations.map((i) => h("tr", {},
+              h("td", {}, h("strong", {}, i.name)),
+              h("td", {}, i.provider),
+              h("td", {}, i.enabled ? seal("Activa", "ok") : seal("Inactiva", "mute")),
+              h("td", {}, fmtDate(i.updatedAt)))))))
+        : h("p", { class: "muted" }, "No hay fuentes asignadas a tu organización todavía."),
+      (ints.events ?? []).length
+        ? h("div", { class: "table-wrap" }, h("table", {},
+            h("thead", {}, h("tr", {}, ["Recibido", "Fuente", "Severidad", "Título", "Incidente"].map((t) => h("th", {}, t)))),
+            h("tbody", {}, ints.events.slice(0, 25).map((e) => h("tr", {},
+              h("td", {}, fmtDate(e.receivedAt)),
+              h("td", {}, e.integrationName),
+              h("td", {}, e.severity),
+              h("td", {}, e.title),
+              h("td", {}, e.incidentId ? h("a", { href: `#/incidentes/${e.incidentId}` }, "Ver incidente") : "—"))))))
+        : null));
     return { crumb: "Configuración", title: "Configuración", node: h("div", { class: "stack" },
       h("div", { class: "page-head" }, h("div", {}, h("h1", {}, `Configuración de ${ctx.me.user.organization}`),
         h("p", {}, "Configura el webhook de alertas y la zona de Cloudflare WAF exclusivos de tu organización."))),
-      alertsPanel(ctx, acfg), cloudflarePanel(ctx, cfcfg)) };
+      alertsPanel(ctx, acfg), cloudflarePanel(ctx, cfcfg), roSources) };
   }
 
   let cfg, acfg, cfcfg, integrations, orgs = [];

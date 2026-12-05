@@ -43,13 +43,22 @@ export async function auditView(ctx) {
     } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
   };
 
+  const isGlobal = !ctx.me?.user?.organization;
+  const exportUrl = (fmt) => {
+    const qs = new URLSearchParams({ format: fmt, ...(query ? { q: query } : {}) });
+    return `/api/audit/export?${qs.toString()}`;
+  };
+  const csvLink = h("a", { class: "btn small", href: exportUrl("csv") }, "Exportar CSV");
+  const jsonLink = h("a", { class: "btn small", href: exportUrl("json") }, "Exportar JSON");
+  const syncExports = () => { csvLink.href = exportUrl("csv"); jsonLink.href = exportUrl("json"); };
+
   const verifyBtn = h("button", { class: "btn primary", onclick: () => verify(verifyBtn) }, "Verificar cadena");
   const searchIn = h("input", {
     type: "text",
     placeholder: "Filtrar por usuario, acción o detalle…",
-    onkeydown: (e) => { if (e.key === "Enter") { query = searchIn.value.trim(); page = 1; render(); } },
+    onkeydown: (e) => { if (e.key === "Enter") { query = searchIn.value.trim(); page = 1; syncExports(); render(); } },
   });
-  const searchBtn = h("button", { type: "button", class: "btn", onclick: () => { query = searchIn.value.trim(); page = 1; render(); } }, "Buscar");
+  const searchBtn = h("button", { type: "button", class: "btn", onclick: () => { query = searchIn.value.trim(); page = 1; syncExports(); render(); } }, "Buscar");
   const sizeSel = pageSizeSelect(pageSize, (n) => { pageSize = n; page = 1; render(); }, [15, 25, 50, 100]);
 
   await render();
@@ -60,7 +69,7 @@ export async function auditView(ctx) {
     node: h("div", { class: "stack" },
       h("div", { class: "page-head" },
         h("div", {}, h("h1", {}, "Auditoría"), h("p", {}, "Registro de solo-añadir. Cada evento guarda la huella del anterior, así que cualquier cambio posterior se detecta.")),
-        verifyBtn
+        h("div", { class: "row" }, csvLink, jsonLink, isGlobal ? verifyBtn : null)
       ),
       h("div", { class: "row" },
         h("div", { class: "grow", style: "min-width:220px" }, searchIn),

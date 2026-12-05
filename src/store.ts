@@ -315,9 +315,12 @@ export class Store {
     return { id: row.id, name: row.name, provider: row.provider, organization: row.organization, contactName: row.contact_name, contactEmail: row.contact_email, enabled: row.enabled, createdAt: iso(row.created_at), secret };
   }
 
-  async listSecurityIntegrations() {
-    return (await this.db.query("select id,name,provider,organization,contact_name,contact_email,enabled,secret_last4,created_by,created_at,updated_at from public.security_integrations order by created_at desc"))
-      .map(r => ({ id: r.id, name: r.name, provider: r.provider, organization: r.organization, contactName: r.contact_name, contactEmail: r.contact_email, enabled: r.enabled, secretLast4: r.secret_last4, createdBy: r.created_by, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) }));
+  async listSecurityIntegrations(organization?: string | null) {
+    const key = this.orgKey(organization);
+    const rows = key
+      ? await this.db.query("select id,name,provider,organization,contact_name,contact_email,enabled,secret_last4,created_by,created_at,updated_at from public.security_integrations where lower(trim(organization))=$1 order by created_at desc", [key])
+      : await this.db.query("select id,name,provider,organization,contact_name,contact_email,enabled,secret_last4,created_by,created_at,updated_at from public.security_integrations order by created_at desc");
+    return rows.map(r => ({ id: r.id, name: r.name, provider: r.provider, organization: r.organization, contactName: r.contact_name, contactEmail: r.contact_email, enabled: r.enabled, secretLast4: r.secret_last4, createdBy: r.created_by, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) }));
   }
 
   async rotateSecurityIntegrationSecret(id: string, actor: string) {
@@ -454,9 +457,12 @@ export class Store {
     return { incidentId, created };
   }
 
-  async listSecurityEvents(limit = 100) {
-    return (await this.db.query("select e.id,e.external_event_id,e.observed_at,e.severity,e.category,e.title,e.asset,e.summary,e.received_at,e.incident_id,i.name integration_name,i.provider from public.security_events e join public.security_integrations i on i.id=e.integration_id order by e.received_at desc limit $1", [limit]))
-      .map(r => ({ id: r.id, externalEventId: r.external_event_id, observedAt: iso(r.observed_at), severity: r.severity, category: r.category, title: r.title, asset: r.asset, summary: r.summary, receivedAt: iso(r.received_at), incidentId: r.incident_id, integrationName: r.integration_name, provider: r.provider }));
+  async listSecurityEvents(limit = 100, organization?: string | null) {
+    const key = this.orgKey(organization);
+    const rows = key
+      ? await this.db.query("select e.id,e.external_event_id,e.observed_at,e.severity,e.category,e.title,e.asset,e.summary,e.received_at,e.incident_id,i.name integration_name,i.provider,i.organization from public.security_events e join public.security_integrations i on i.id=e.integration_id where lower(trim(i.organization))=$2 order by e.received_at desc limit $1", [limit, key])
+      : await this.db.query("select e.id,e.external_event_id,e.observed_at,e.severity,e.category,e.title,e.asset,e.summary,e.received_at,e.incident_id,i.name integration_name,i.provider,i.organization from public.security_events e join public.security_integrations i on i.id=e.integration_id order by e.received_at desc limit $1", [limit]);
+    return rows.map(r => ({ id: r.id, externalEventId: r.external_event_id, observedAt: iso(r.observed_at), severity: r.severity, category: r.category, title: r.title, asset: r.asset, summary: r.summary, receivedAt: iso(r.received_at), incidentId: r.incident_id, integrationName: r.integration_name, provider: r.provider, organization: r.organization }));
   }
 
   /** Cambia de estado solo por transiciones válidas; atómico (compara el estado previo). */
@@ -559,11 +565,11 @@ export class Store {
     if (scopeIds !== undefined) {
       if (!scopeIds.length) return { total: 0, rows: [] };
       const rows = term
-        ? await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log where assessment_id = any($4::uuid[]) and (actor ilike $3 or action ilike $3 or payload_redacted ilike $3) order by seq desc limit $1 offset $2", [limit, offset, term, scopeIds])
-        : await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log where assessment_id = any($3::uuid[]) order by seq desc limit $1 offset $2", [limit, offset, scopeIds]);
+        ? await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log where assessment_id = any($4::text[]) and (actor ilike $3 or action ilike $3 or payload_redacted ilike $3) order by seq desc limit $1 offset $2", [limit, offset, term, scopeIds])
+        : await this.db.query("select seq, ts, actor, role, action, assessment_id, decision_id, payload_redacted, prev_hash, hash from public.audit_log where assessment_id = any($3::text[]) order by seq desc limit $1 offset $2", [limit, offset, scopeIds]);
       const total = term
-        ? Number((await this.db.query("select count(*) n from public.audit_log where assessment_id = any($2::uuid[]) and (actor ilike $1 or action ilike $1 or payload_redacted ilike $1)", [term, scopeIds]))[0].n)
-        : Number((await this.db.query("select count(*) n from public.audit_log where assessment_id = any($1::uuid[])", [scopeIds]))[0].n);
+        ? Number((await this.db.query("select count(*) n from public.audit_log where assessment_id = any($2::text[]) and (actor ilike $1 or action ilike $1 or payload_redacted ilike $1)", [term, scopeIds]))[0].n)
+        : Number((await this.db.query("select count(*) n from public.audit_log where assessment_id = any($1::text[])", [scopeIds]))[0].n);
       return { total, rows: rows.map(r => ({ seq: Number(r.seq), ts: iso(r.ts), actor: r.actor as string, role: r.role as string, action: r.action as string, assessmentId: (r.assessment_id ?? null) as string | null, decisionId: (r.decision_id ?? null) as string | null, payload: r.payload_redacted as string, prevHash: r.prev_hash as string, hash: r.hash as string })) };
     }
     const rows = term

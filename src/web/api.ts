@@ -397,6 +397,30 @@ export function createApi(ctx: ApiCtx) {
     await store.audit({ ...who(s), action: "audit:verify", payload: { ok: r.ok } });
     return { ...r, checked: (await store.listAudit(1, 0)).total };
   });
+  route("GET", "/api/audit/export", CAN.audit, async ({ s, query, res }) => {
+    const q = query.get("q")?.trim() || undefined;
+    const format = query.get("format") === "json" ? "json" : "csv";
+    const scopeIds = await orgScopeIds(s);
+    const d = await store.listAudit(5000, 0, q, scopeIds);
+    await store.audit({ ...who(s), action: "audit:exported", payload: { format, count: d.rows.length, filtered: !!q } });
+    const slug = (isGlobal(s) ? "global" : s.user.organization!).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 32) || "global";
+    if (format === "json") {
+      const body = JSON.stringify({ exportedAt: new Date().toISOString(), organization: isGlobal(s) ? null : s.user.organization, total: d.total, rows: d.rows }, null, 2);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="auditoria-${slug}.json"`, "Cache-Control": "no-store" });
+      res.end(body);
+      return null;
+    }
+    const csvCell = (v: unknown) => {
+      const raw = v == null ? "" : String(v);
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const header = "seq,ts,actor,role,action,assessment_id,hash,prev_hash,payload";
+    const lines = d.rows.map((r: any) => [r.seq, r.ts, r.actor, r.role, r.action, r.assessmentId ?? "", r.hash, r.prevHash, r.payload].map(csvCell).join(","));
+    res.writeHead(200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="auditoria-${slug}.csv"`, "Cache-Control": "no-store" });
+    res.end("\uFEFF" + [header, ...lines].join("\r\n"));
+    return null;
+  });
 
   /* ---------- Usuarios ---------- */
   route("GET", "/api/users", CAN.users, async ({ s }) => auth.listUsers(isGlobal(s) ? undefined : s.user.organization!));
@@ -744,7 +768,10 @@ export function createApi(ctx: ApiCtx) {
   });
 
   /* ---------- Integraciones entrantes y correlación ---------- */
-  route("GET", "/api/integrations", CAN.integrationsConfig, async ({ s }) => { mustGlobal(s); return { integrations: await store.listSecurityIntegrations(), events: await store.listSecurityEvents(100) }; });
+  route("GET", "/api/integrations", CAN.integrationsConfig, async ({ s }) => {
+    const org = isGlobal(s) ? null : s.user.organization!;
+    return { integrations: await store.listSecurityIntegrations(org), events: await store.listSecurityEvents(100, org), readOnly: !isGlobal(s) };
+  });
   route("POST", "/api/integrations", CAN.integrationsConfig, async ({ s, body, req }) => {
     mustGlobal(s);
     const input = SecurityIntegrationCreateIn.parse(body);

@@ -479,7 +479,7 @@ test("aislamiento por cliente (organization): cada empresa ve solo lo suyo, su a
   // EmpresaA no puede acceder a configuración global de IA, integraciones ni kill switch global,
   // pero su autorizador sí puede configurar alertas y Cloudflare propios de EmpresaA (y analista de EmpresaB no puede).
   assert.equal((await cliA.call("GET", "/api/ai/config")).status, 403);
-  assert.equal((await cliA.call("GET", "/api/integrations")).status, 403);
+  assert.equal((await cliA.call("POST", "/api/integrations", { name: "x", provider: "generic", organization: "EmpresaA", contactName: "A", contactEmail: "a@a.test" })).status, 403);
   assert.equal((await cliA.call("POST", "/api/audit/verify")).status, 403);
   assert.equal((await cliA.call("POST", "/api/killswitch", { reason: "intento global" })).status, 403);
 
@@ -576,4 +576,39 @@ test("reporte ejecutivo por cliente: JSON, Markdown, PDF y aislamiento multi-cli
   assert.equal(pdfRes.headers.get("content-type"), "application/pdf");
   const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
   assert.equal(pdfBuf.subarray(0, 4).toString("utf8"), "%PDF");
+});
+
+test("exportación de auditoría CSV/JSON y visibilidad de fuentes/eventos por cliente", async () => {
+  const ana = await as("ana"); // global
+  const cliA = new Client();
+  assert.equal((await cliA.login("cli_a_auth", PW + "-2")).status, 200);
+
+  // Exportación CSV y JSON (aislada para EmpresaA)
+  const csvRes = await fetch(base + "/api/audit/export?format=csv", { headers: { Cookie: cliA.cookie } });
+  assert.equal(csvRes.status, 200);
+  assert.match(csvRes.headers.get("content-type") ?? "", /text\/csv/);
+  const csvText = await csvRes.text();
+  assert.match(csvText, /seq,ts,actor,role,action,assessment_id,hash,prev_hash,payload/);
+
+  const jsonRes = await cliA.call("GET", "/api/audit/export?format=json");
+  assert.equal(jsonRes.status, 200);
+  assert.equal(jsonRes.json.organization, "EmpresaA");
+  assert.ok(Array.isArray(jsonRes.json.rows));
+
+  // Global crea fuente para EmpresaA y fuente para EmpresaB, envía evento de prueba a cada una
+  const intA = await ana.call("POST", "/api/integrations", { name: "Wazuh A", provider: "wazuh", organization: "EmpresaA", contactName: "Alice", contactEmail: "a@a.test" });
+  const intB = await ana.call("POST", "/api/integrations", { name: "Wazuh B", provider: "wazuh", organization: "EmpresaB", contactName: "Bob", contactEmail: "b@b.test" });
+  assert.equal(intA.status, 200);
+  assert.equal(intB.status, 200);
+  assert.equal((await ana.call("POST", `/api/integrations/${intA.json.id}/test`)).status, 200);
+  assert.equal((await ana.call("POST", `/api/integrations/${intB.json.id}/test`)).status, 200);
+
+  // Autorizador de EmpresaA solo ve fuentes y eventos de EmpresaA (y en modo solo lectura)
+  const scopedInts = await cliA.call("GET", "/api/integrations");
+  assert.equal(scopedInts.status, 200);
+  assert.equal(scopedInts.json.readOnly, true);
+  assert.ok(scopedInts.json.integrations.every((x: any) => x.organization === "EmpresaA"));
+  assert.ok(scopedInts.json.integrations.some((x: any) => x.name === "Wazuh A"));
+  assert.ok(scopedInts.json.events.every((e: any) => e.organization === "EmpresaA"));
+  assert.equal((await cliA.call("POST", "/api/integrations", { name: "X", provider: "generic", organization: "EmpresaA", contactName: "A", contactEmail: "a@a.test" })).status, 403);
 });
