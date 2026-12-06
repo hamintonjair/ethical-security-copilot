@@ -740,4 +740,7 @@ test("defensa móvil (MTD): enrolamiento, ingesta HMAC, baseline/drift, reglas M
 
   assert.equal((await ana.call("POST", `/api/mobile/devices/${dev.device_id}/kill`, { active: true })).status, 200);
   assert.equal((await sendTelemetry({ device_id: dev.device_id, telemetry_source: "agent_root", posture: {}, events: [] })).status, 403);
+
+  assert.equal((await ana.call("POST", `/api/mobile/devices/${dev.device_id}/delete`)).status, 200);
+  assert.equal((await ana.call("GET", `/api/mobile/devices/${dev.device_id}`)).status, 404);
 });

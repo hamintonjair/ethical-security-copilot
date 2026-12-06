@@ -463,3 +463,10 @@ export async function setMobileKillSwitch(store: Store, deviceId: string, active
   await store.audit({ actor, role, action: active ? "mobile:kill_switch_on" : "mobile:kill_switch_off", payload: { deviceId } });
   return true;
 }
+
+export async function deleteMobileDevice(store: Store, deviceId: string, actor: string, role: any) {
+  const rows = await store.db.query("delete from public.mobile_devices where id=$1 returning id, organization, label", [deviceId]);
+  if (!rows.length) return false;
+  await store.audit({ actor, role, action: "mobile:device_deleted", payload: { deviceId, organization: rows[0].organization, label: rows[0].label } });
+  return true;
+}

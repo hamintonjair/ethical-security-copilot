@@ -27,7 +27,7 @@ import { redact } from "../redact.js";
 import { markdownToPdf } from "../pdf.js";
 import { buildExecutiveSummary, buildExecutiveReportMarkdown } from "../executive_report.js";
 import { parseStrixOrSarif } from "../strix_import.js";
-import { MobileEnrollCreateIn, MobileCommandIn, createEnrollToken, listMobileDevices, getMobileDeviceDetail, queueMobileCommand, setMobileKillSwitch } from "../mobile_mtd.js";
+import { MobileEnrollCreateIn, MobileCommandIn, createEnrollToken, listMobileDevices, getMobileDeviceDetail, queueMobileCommand, setMobileKillSwitch, deleteMobileDevice } from "../mobile_mtd.js";
 import { Auth, WEB_ROLES, type Session, type WebRole } from "./auth.js";
 
 const COOKIE = "esc_session";
@@ -864,6 +864,12 @@ export function createApi(ctx: ApiCtx) {
     const active = body?.active !== false;
     await setMobileKillSwitch(store, params[0], active, s.user.username, s.user.role);
     return { ok: true, killSwitch: active };
+  });
+  route("POST", "/api/mobile/devices/:id/delete", CAN.openIncident, async ({ s, params }) => {
+    const d = await getMobileDeviceDetail(store, params[0]);
+    if (!d || !canAccessOrg(s, d.organization)) throw new HttpError(404, "NOT_FOUND", "Dispositivo no encontrado.");
+    await deleteMobileDevice(store, params[0], s.user.username, s.user.role);
+    return { ok: true };
   });
 
   route("POST", "/api/incidents/:id/ai-assist", CAN.incidentWork, async ({ s, params, body }) => {

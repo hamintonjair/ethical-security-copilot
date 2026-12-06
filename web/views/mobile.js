@@ -81,12 +81,21 @@ export async function mobileView(ctx) {
           reload();
         } catch (e) { toast(e.message, true); }
       };
+      const removeDevice = async () => {
+        if (!(await confirmDialog({ title: `Desconectar y eliminar «${d.label}»`, danger: true, confirm: "Desconectar y eliminar", body: h("p", { class: "muted" }, "Se revocará su token de inmediato y se eliminarán sus reportes de telemetría de esta vista (quedando constancia en Auditoría).") }))) return;
+        try {
+          await api("POST", `/api/mobile/devices/${d.id}/delete`);
+          toast("Dispositivo desconectado y eliminado.");
+          reload();
+        } catch (e) { toast(e.message, true); }
+      };
 
       detailSlot.replaceChildren(panel(`Dispositivo: ${d.label} (${d.organization})`, h("div", { class: "body stack" },
         h("div", { class: "row" },
           seal(PROFILE_LABEL[d.profile] ?? d.profile, "mute"),
           d.killSwitch ? seal("Kill switch activo", "bad") : seal("Activo", "ok"),
-          canOps ? h("button", { type: "button", class: `btn small ${d.killSwitch ? "" : "danger"}`, onclick: toggleKill }, d.killSwitch ? "Reactivar dispositivo" : "Kill switch") : null),
+          canOps ? h("button", { type: "button", class: `btn small ${d.killSwitch ? "" : "danger"}`, onclick: toggleKill }, d.killSwitch ? "Reactivar dispositivo" : "Kill switch") : null,
+          canOps ? h("button", { type: "button", class: "btn small danger", onclick: removeDevice }, "Desconectar y eliminar") : null),
         h("dl", { class: "facts" },
           h("dt", {}, "ID"), h("dd", { class: "mono" }, d.id),
           h("dt", {}, "SO / Modelo"), h("dd", {}, `${d.posture?.os_version || "—"} · ${d.posture?.model || "—"}${d.posture?.architecture ? ` (${d.posture.architecture})` : ""}`),
