@@ -40,16 +40,147 @@ function asLines(v: unknown, fallback: string): string[] {
   return [fallback];
 }
 
+const RISKY_HIGH_PORTS = new Set([21, 23, 445, 3389, 5900, 6379, 9200, 11211, 27017]);
+const RISKY_MED_PORTS = new Set([22, 25, 110, 143, 1433, 1521, 3306, 5432, 8080, 8443]);
+
+const xmlAttr = (attrs: string, name: string): string => {
+  const m = new RegExp(`\\b${name}=["']([^"']*)["']`, "i").exec(attrs);
+  return m ? m[1] : "";
+};
+
+function parseNmapXml(xml: string, fallbackAsset: string): FindingPayload[] {
+  const out: FindingPayload[] = [];
+  const hostRe = /<host\b[^>]*>([\s\S]*?)<\/host>/gi;
+  let hm: RegExpExecArray | null;
+  while ((hm = hostRe.exec(xml))) {
+    const hBody = hm[1];
+    const addrM = /<address\b([^>]*addrtype=["']ipv[46]["'][^>]*)>/i.exec(hBody) ?? /<address\b([^>]*)>/i.exec(hBody);
+    const ip = addrM ? xmlAttr(addrM[1], "addr") : "";
+    const hostNameM = /<hostname\b([^>]*)>/i.exec(hBody);
+    const hostname = hostNameM ? xmlAttr(hostNameM[1], "name") : "";
+    const asset = ip || hostname || fallbackAsset;
+
+    const portRe = /<port\b([^>]*)>([\s\S]*?)<\/port>/gi;
+    let pm: RegExpExecArray | null;
+    while ((pm = portRe.exec(hBody))) {
+      const portId = Number(xmlAttr(pm[1], "portid"));
+      const proto = xmlAttr(pm[1], "protocol") || "tcp";
+      const pBody = pm[2];
+      const stateM = /<state\b([^>]*)>/i.exec(pBody);
+      const state = stateM ? xmlAttr(stateM[1], "state") : "";
+      if (state !== "open") continue;
+
+      const svcM = /<service\b([^>]*)>/i.exec(pBody);
+      const svcName = svcM ? xmlAttr(svcM[1], "name") : "desconocido";
+      const product = svcM ? xmlAttr(svcM[1], "product") : "";
+      const version = svcM ? xmlAttr(svcM[1], "version") : "";
+      const banner = [product, version].filter(Boolean).join(" ").trim();
+
+      const scripts: string[] = [];
+      const scrRe = /<script\b([^>]*)\/?>/gi;
+      let sm: RegExpExecArray | null;
+      while ((sm = scrRe.exec(pBody))) {
+        const sid = xmlAttr(sm[1], "id");
+        const sout = xmlAttr(sm[1], "output");
+        if (sid) scripts.push(`${sid}: ${sout}`);
+      }
+
+      const sev: Sev = RISKY_HIGH_PORTS.has(portId) ? "high" : RISKY_MED_PORTS.has(portId) ? "medium" : "info";
+      const cvss = DEFAULT_CVSS[sev];
+      const title = `Puerto abierto ${portId}/${proto} (${svcName}${banner ? ` — ${banner}` : ""})`.slice(0, 180);
+      const evLines = [
+        `Host: ${asset}${hostname && hostname !== asset ? ` (${hostname})` : ""}`,
+        `Servicio: ${svcName}${banner ? ` · Versión: ${banner}` : ""}`,
+        ...scripts.slice(0, 5),
+      ];
+      out.push({
+        title,
+        asset,
+        severity: sev,
+        cvssScore: cvss.score,
+        cvssVector: cvss.vector,
+        confidence: "high",
+        triage: "unverified",
+        observedFacts: [`Nmap detectó el puerto ${portId}/${proto} en estado open (${svcName}${banner ? `, ${banner}` : ""}).`],
+        riskHypotheses: ["Importado desde Nmap XML (confirmar en triaje si el servicio debe ser accesible)."],
+        evidence: [{ description: "Salida Nmap XML (-oX)", redactedContent: evLines.join("\n").slice(0, 4000), reproSteps: [`nmap -sV -p ${portId} ${asset}`] }],
+        businessImpact: sev === "high"
+          ? "Servicio sensible o administrativo expuesto directamente; alto riesgo de acceso no autorizado o explotación."
+          : "Superficie de red expuesta; verificar necesidad operativa y reglas de firewall.",
+        recommendation: sev === "info"
+          ? "Confirmar que el servicio esté actualizado y protegido por TLS/WAF si corresponde."
+          : `Restringir el acceso al puerto ${portId}/${proto} mediante firewall/VPN solo a IPs autorizadas y deshabilitar servicios innecesarios.`,
+      });
+    }
+  }
+  if (!out.length) throw new Error("El archivo Nmap XML no contiene puertos en estado 'open'.");
+  return out;
+}
+
+function mapNucleiItems(items: any[], fallbackAsset: string): FindingPayload[] {
+  return items.map((n, idx) => {
+    const info = n?.info ?? {};
+    const sev = normSeverity(info?.severity ?? n?.severity);
+    const cvss = DEFAULT_CVSS[sev];
+    const title = String(info?.name ?? n?.["template-id"] ?? `Hallazgo Nuclei #${idx + 1}`).trim().slice(0, 180);
+    const asset = String(n?.["matched-at"] ?? n?.host ?? fallbackAsset).trim().slice(0, 300);
+    const desc = String(info?.description ?? `Coincidencia de plantilla Nuclei (${n?.["template-id"] ?? "sin-id"}).`).trim().slice(0, 1000);
+    const extracted = Array.isArray(n?.["extracted-results"]) ? n["extracted-results"].join(", ") : "";
+    const evParts = [
+      n?.["template-id"] ? `Plantilla: ${n["template-id"]}` : "",
+      n?.["matcher-name"] ? `Matcher: ${n["matcher-name"]}` : "",
+      extracted ? `Extraído: ${extracted}` : "",
+      n?.["curl-command"] ? `Comando:\n${n["curl-command"]}` : "",
+    ].filter(Boolean);
+    const reco = String(info?.remediation ?? "Revisar la coincidencia reportada por Nuclei, aplicar el parche o endurecimiento indicado y revalidar.").trim().slice(0, 1000);
+
+    return {
+      title,
+      asset,
+      severity: sev,
+      cvssScore: cvss.score,
+      cvssVector: cvss.vector,
+      confidence: "high",
+      triage: "unverified",
+      observedFacts: [desc],
+      riskHypotheses: ["Importado desde Nuclei JSONL (pendiente de verificación humana en triaje)."],
+      evidence: [{ description: "Evidencia Nuclei (-jsonl)", redactedContent: (evParts.join("\n") || desc).slice(0, 4000), reproSteps: [] }],
+      businessImpact: "Vulnerabilidad o exposición detectada por plantilla Nuclei; evaluar impacto según criticidad del activo.",
+      recommendation: reco,
+    };
+  });
+}
+
 /**
- * Convierte la salida de Strix (`vulnerabilities.json` o `findings.sarif` SARIF 2.1.0)
+ * Convierte la salida de herramientas de pentesting (Strix `vulnerabilities.json`,
+ * `findings.sarif` SARIF 2.1.0, `nmap -oX` XML o `nuclei -jsonl` JSONL)
  * en hallazgos listos para validar contra el alcance y registrar con `createFinding`.
  */
 export function parseStrixOrSarif(rawJson: string, fallbackAsset: string): FindingPayload[] {
+  const trimmed = rawJson.trim();
+  if (trimmed.startsWith("<") && /<nmaprun\b/i.test(trimmed)) {
+    return parseNmapXml(trimmed, fallbackAsset);
+  }
+
   let doc: any;
   try {
-    doc = JSON.parse(rawJson);
+    doc = JSON.parse(trimmed);
   } catch {
-    throw new Error("El archivo no es JSON válido.");
+    // Intentar Nuclei JSONL (una línea JSON por hallazgo)
+    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const parsedLines: any[] = [];
+    for (const l of lines) {
+      try {
+        const obj = JSON.parse(l);
+        if (obj && typeof obj === "object" && (obj["template-id"] || obj.info)) parsedLines.push(obj);
+      } catch { /* ignorar líneas no JSON */ }
+    }
+    if (parsedLines.length) return mapNucleiItems(parsedLines, fallbackAsset);
+    throw new Error("Formato no reconocido (esperado: Strix JSON, SARIF 2.1.0, Nmap XML -oX o Nuclei JSONL).");
+  }
+
+  if (Array.isArray(doc) && doc.length && (doc[0]?.["template-id"] || doc[0]?.info?.name)) {
+    return mapNucleiItems(doc, fallbackAsset);
   }
 
   // 1. Formato SARIF 2.1.0 (findings.sarif)

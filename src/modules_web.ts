@@ -2,6 +2,7 @@
 // Cada operación pasa por el Gateway (alcance, ventana, ritmo, kill switch). Nunca se guardan ni devuelven cuerpos, valores de cookies ni secretos.
 import { isIP } from "node:net";
 import { randomBytes } from "node:crypto";
+import { resolve4, resolve6, resolveMx, resolveNs, resolveCaa } from "node:dns/promises";
 import type { z } from "zod";
 import type { ModuleManifest } from "./schemas.js";
 import type { Module, Suggestion } from "./modules.js";
@@ -262,4 +263,99 @@ export const typosquatAudit: Module = {
   },
 };
 
-export const webModules: Module[] = [tlsAudit, cookieAudit, corsAudit, httpMethodsAudit, dnsEmailAudit, exposedFilesAudit, typosquatAudit];
+/* ---------- Reconocimiento OSINT pasivo (crt.sh subdominios, DNS, WAF/tecnologías) ---------- */
+const SENSITIVE_SUB = /^(?:dev|staging|stage|test|qa|uat|admin|internal|intranet|vpn|git|gitlab|jenkins|kibana|grafana|db|backup)\./i;
+export const osintRecon: Module = {
+  manifest: manifest("osint_recon", "discovery", ["active"]),
+  async run({ grant, gateway, target, signal }) {
+    const host = hostOf(target);
+    if (!host || isIP(host) || target.type === "cidr") throw new Error("osint_recon requiere un dominio (o una url con dominio)");
+    const domain = host.replace(/^www\./i, "").toLowerCase();
+    const facts: string[] = [];
+    const out: Suggestion[] = [];
+
+    // 1. Subdominios vía Certificate Transparency (crt.sh)
+    try {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), 6000);
+      const onAbort = () => ac.abort();
+      signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        const res = await fetch(`https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`, {
+          headers: { Accept: "application/json", "User-Agent": "ethical-security-copilot/0.1" },
+          signal: ac.signal,
+        });
+        if (res.ok) {
+          const rows = (await res.json()) as Array<{ name_value?: string }>;
+          const subs = new Set<string>();
+          for (const r of rows) {
+            for (const line of String(r.name_value ?? "").split("\n")) {
+              const s = line.trim().toLowerCase().replace(/^\*\./, "");
+              if (s && (s === domain || s.endsWith(`.${domain}`))) subs.add(s);
+            }
+          }
+          const sorted = [...subs].sort();
+          facts.push(`Certificate Transparency (crt.sh): ${sorted.length} subdominio(s) único(s) encontrados para ${domain}${sorted.length ? `: ${sorted.slice(0, 20).join(", ")}${sorted.length > 20 ? "…" : ""}` : ""}.`);
+          const sensitive = sorted.filter((s) => SENSITIVE_SUB.test(s));
+          if (sensitive.length) {
+            out.push(sug(
+              `Subdominios sensibles visibles en certificados públicos (${sensitive.length})`,
+              "medium",
+              sensitive[0],
+              `Se encontraron subdominios potencialmente internos o de pruebas en crt.sh: ${sensitive.slice(0, 8).join(", ")}. Verificar que no estén expuestos públicamente sin autenticación.`,
+              "Reconocimiento OSINT · T1596.001",
+            ));
+          }
+        } else {
+          facts.push(`Certificate Transparency (crt.sh) devolvió HTTP ${res.status} (consulta omitida).`);
+        }
+      } finally {
+        clearTimeout(t);
+        signal.removeEventListener("abort", onAbort);
+      }
+    } catch {
+      facts.push("Certificate Transparency (crt.sh) no respondió a tiempo; se continúa con DNS y huellas HTTP.");
+    }
+
+    // 2. Superficie DNS (A, AAAA, NS, MX, CAA)
+    const [a4, a6, ns, mx, caa] = await Promise.allSettled([
+      resolve4(domain), resolve6(domain), resolveNs(domain), resolveMx(domain), resolveCaa(domain),
+    ]);
+    const ips = a4.status === "fulfilled" ? a4.value : [];
+    const ip6 = a6.status === "fulfilled" ? a6.value : [];
+    const nss = ns.status === "fulfilled" ? ns.value : [];
+    const mxs = mx.status === "fulfilled" ? mx.value.map((m) => m.exchange) : [];
+    const caas = caa.status === "fulfilled" ? caa.value : [];
+    facts.push(`DNS ${domain} — A: ${ips.join(", ") || "—"} | AAAA: ${ip6.join(", ") || "—"} | NS: ${nss.join(", ") || "—"} | MX: ${mxs.join(", ") || "—"}.`);
+    if (!caas.length) {
+      out.push(sug("Sin registro DNS CAA", "info", domain, "Publicar registros CAA limita qué autoridades certificadoras pueden emitir certificados TLS para el dominio.", "A04:2025 · RFC 8659"));
+    }
+
+    // 3. Detección de WAF / CDN y tecnologías por cabeceras HTTP
+    const probeUrl = target.type === "url" ? target.value : `https://${host}/`;
+    try {
+      const h = await gateway.httpHead(grant, probeUrl, signal);
+      const wafs: string[] = [];
+      const hdr = (k: string) => { const v = h.headers[k]; return Array.isArray(v) ? v.join(", ") : String(v ?? ""); };
+      if (h.headers["cf-ray"] || /cloudflare/i.test(hdr("server"))) wafs.push("Cloudflare");
+      if (h.headers["x-amz-cf-id"] || /cloudfront/i.test(hdr("via"))) wafs.push("AWS CloudFront");
+      if (h.headers["x-sucuri-id"] || /sucuri/i.test(hdr("server"))) wafs.push("Sucuri WAF");
+      if (h.headers["x-akamai-transformed"]) wafs.push("Akamai");
+      if (h.headers["x-served-by"] && /cache-/i.test(hdr("x-served-by"))) wafs.push("Fastly");
+      const tech = [h.headers["server"], h.headers["x-powered-by"], h.headers["x-aspnet-version"]].filter(Boolean);
+      facts.push(`Huella web (${probeUrl}): HTTP ${h.status} · WAF/CDN: ${wafs.join(", ") || "no detectado"} · Cabeceras de tecnología: ${tech.join(" | ") || "ocultas"}.`);
+      if (h.headers["x-powered-by"]) {
+        out.push(sug("Cabecera X-Powered-By expone tecnología del backend", "low", probeUrl, `Valor anunciado: ${h.headers["x-powered-by"]}. Ocultar esta cabecera reduce la información disponible para atacantes.`, "A02:2025 · CWE-200"));
+      }
+      if (!wafs.length) {
+        out.push(sug("No se detectó WAF/CDN en cabeceras públicas", "info", probeUrl, "Considerar proteger el origen detrás de un WAF (p. ej. Cloudflare) con rate limiting.", "A06:2025"));
+      }
+    } catch (e) {
+      facts.push(`Huella web (${probeUrl}) no completada: ${(e as Error).message}`);
+    }
+
+    return { facts, suggestions: out };
+  },
+};
+
+export const webModules: Module[] = [tlsAudit, cookieAudit, corsAudit, httpMethodsAudit, dnsEmailAudit, exposedFilesAudit, typosquatAudit, osintRecon];

@@ -92,7 +92,16 @@ El servidor MCP acepta, además del token fijo `ESC_HTTP_TOKEN`, OAuth 2.1 con P
 
 ## Módulos y manual
 
-Módulos de evaluación incluidos: `config_audit`, `tcp_port_check`, `http_header_audit`, `tls_audit`, `cookie_audit`, `cors_audit`, `http_methods_audit`, `dns_email_audit`, `exposed_files_audit`, `typosquat_audit` y `lab_write_probe`. Todos son de solo lectura o de impacto mínimo y pasan por el Gateway (alcance, ventana, ritmo, kill switch). Desde la consola web, la pestaña **Ejecutar escaneos** permite lanzarlos con aprobación humana integrada y botón de auditoría completa.
+Módulos de evaluación incluidos: `config_audit`, `tcp_port_check`, `http_header_audit`, `tls_audit`, `cookie_audit`, `cors_audit`, `http_methods_audit`, `dns_email_audit`, `exposed_files_audit`, `typosquat_audit`, `osint_recon` (subdominios `crt.sh`, DNS/CAA y detección de WAF/tecnologías) y `lab_write_probe`. Todos son de solo lectura o de impacto mínimo y pasan por el Gateway (alcance, ventana, ritmo, kill switch). Desde la consola web, la pestaña **Ejecutar escaneos** permite lanzarlos con aprobación humana integrada y botón de auditoría completa.
+
+**Importador Kali / Strix / SARIF (`POST /api/assessments/:id/import-strix`):** desde **Evaluaciones → Hallazgos** puedes subir o pegar reportes de **`nmap -oX` (XML)**, **`nuclei -jsonl` (JSONL)**, **`usestrix/strix` (`vulnerabilities.json`)** y **SARIF 2.1.0 (`findings.sarif`)**. Cada resultado se valida contra el alcance autorizado, redacta secretos y entra en estado `unverified` para triaje humano.
+
+**Multi-cliente, 2FA, Reporte Ejecutivo y Auditoría:**
+- **Aislamiento por cliente (`organization`):** los usuarios asignados a una empresa ven únicamente sus evaluaciones, incidentes, auditorías de postura, reporte ejecutivo, fuentes/eventos atribuidos y usuarios de su organización (un usuario con `organization = null` tiene acceso global).
+- **2FA / TOTP:** autenticación de dos factores RFC 6238 en **Mi cuenta** con 8 códigos de respaldo de un solo uso y restablecimiento por Autorizador.
+- **Reporte Ejecutivo Mensual (`GET /api/reports/executive`):** consolidado de métricas por cliente o global exportable en **PDF**.
+- **Alertas y Cloudflare WAF por cliente:** overrides por `organization` con respaldo global.
+- **Exportación de auditoría:** descarga en **CSV** y **JSON** desde **Auditoría** (`GET /api/audit/export`) respetando el aislamiento por cliente.
 
 El manual de uso (conceptos, flujo, catálogo de módulos, herramientas MCP, mapa de cobertura frente a OWASP/MITRE, solución de problemas) está en [`web/manual.md`](web/manual.md) y en el menú **Manual** de la consola.
 

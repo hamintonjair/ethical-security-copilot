@@ -648,4 +648,22 @@ test("importador Strix (vulnerabilities.json y SARIF 2.1.0): valida alcance, red
   assert.equal(detail.json.findings[0].data.title, "SQLi en login");
   assert.equal(detail.json.findings[0].data.triage, "unverified");
   assert.equal(detail.json.findings[1].data.title, "XSS reflejado");
+
+  // 3. Nmap XML (-oX) y Nuclei JSONL (-jsonl)
+  const nmapXml = `<?xml version="1.0"?><nmaprun scanner="nmap"><host><address addr="127.0.0.1" addrtype="ipv4"/><ports><port protocol="tcp" portid="6379"><state state="open"/><service name="redis" product="Redis" version="7.0"/></port></ports></host></nmaprun>`;
+  const r3 = await alba.call("POST", `/api/assessments/${a.id}/import-strix`, { content: nmapXml });
+  assert.equal(r3.status, 200, JSON.stringify(r3.json));
+  assert.equal(r3.json.imported, 1);
+
+  const nucleiJsonl = [
+    JSON.stringify({ "template-id": "git-config", info: { name: "Exposed .git/config", severity: "medium", description: "Repositorio expuesto" }, "matched-at": "127.0.0.1" }),
+    JSON.stringify({ "template-id": "ssh-password", info: { name: "SSH Weak Auth", severity: "low" }, host: "127.0.0.1" }),
+  ].join("\n");
+  const r4 = await alba.call("POST", `/api/assessments/${a.id}/import-strix`, { content: nucleiJsonl });
+  assert.equal(r4.status, 200, JSON.stringify(r4.json));
+  assert.equal(r4.json.imported, 2);
+
+  // Verificar que osint_recon aparece en /api/modules
+  const mods = await ana.call("GET", "/api/modules");
+  assert.ok(mods.json.some((m: any) => m.id === "osint_recon"));
 });

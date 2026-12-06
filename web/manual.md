@@ -63,14 +63,15 @@ Para cuando a la organización o titular lo están atacando **ahora mismo**. Man
 
 1. **Nueva evaluación**: define organización, responsable, modos (*Pasivo*, *Laboratorio*, *Activo controlado*), alcance exacto (IP, CIDR, dominio o URL), exclusiones, ventana de tiempo, ritmo y módulos permitidos.
 2. **Ciclo de vida**: *Validar alcance → Pasar a planificación → Aprobar*. La autorización queda firmada criptográficamente.
-3. **Ejecución y planes**: en modo pasivo se ejecuta directo; en modo activo o con cambio de estado, se genera un **plan pendiente** que un humano debe aprobar para emitir el token de un solo uso.
-4. **Hallazgos, SBOM e Informe**: registra hallazgos (separando hechos observados de hipótesis de riesgo), analiza manifiestos de dependencias (SBOM / OSV.dev), haz triaje y descarga el informe en **PDF** o Markdown.
+3. **Ejecución y planes**: en modo pasivo se ejecuta directo; en modo activo o con cambio de estado, se genera un **plan pendiente** que un humano debe aprobar para emitir el token de un solo uso. Incluye el módulo **`osint_recon`** para descubrir subdominios en `crt.sh`, consultar registros DNS/CAA y detectar WAF/tecnologías HTTP.
+4. **Hallazgos, Importador Kali/Strix, SBOM e Informe**: registra hallazgos manualmente, importa reportes externos con **Importar Kali / Strix / SARIF** (`Nmap -oX XML`, `Nuclei -jsonl`, `Strix vulnerabilities.json` y `SARIF 2.1.0`, validados contra el alcance), analiza dependencias (SBOM / OSV.dev), haz triaje y descarga el informe en **PDF** o Markdown.
 
-## 7. Configuración, IA, MCP y Fuentes de seguridad
+## 7. Configuración, IA, MCP, Auditoría y Fuentes de seguridad
 
 ![Configuración: módulo de IA interno, conexión MCP externa, alertas, Cloudflare y fuentes](/app/manual/05-configuracion.png)
 
 - **Integración de IA interna**: conecta tu propia llave de Anthropic, OpenAI o Gemini (cifrada con AES-256-GCM) para usar los asistentes dentro de la consola.
 - **Conectar una IA externa por MCP**: en esa misma sección encontrarás tu URL `/mcp` (actualizada automáticamente al dominio desplegado) y las instrucciones para **Claude** y **ChatGPT** (OAuth 2.1 + PKCE en `/app/#/autorizar`), así como los JSON listos para **Cursor, Windsurf, Antigravity y Gemini CLI** (con `ESC_HTTP_TOKEN`).
 - **Alertas por webhook y Cloudflare WAF por cliente**: un Autorizador global puede definir valores por defecto y overrides por empresa; un Autorizador de empresa configura únicamente los de su propia organización.
-- **Fuentes de seguridad y correlación**: conecta agentes externos (Wazuh, Fail2ban, Cloudflare o webhooks genéricos firmados con HMAC-SHA256) para ingerir eventos en `/hooks/security/:id` y correlacionar ataques automáticamente.
+- **Fuentes de seguridad y correlación**: los usuarios globales conectan agentes externos (Wazuh, Fail2ban, Cloudflare o webhooks firmados con HMAC-SHA256) en `/hooks/security/:id`; los Autorizadores de empresa pueden consultar en solo lectura las fuentes y eventos recibidos de su organización.
+- **Auditoría y exportación**: en **Auditoría** puedes descargar el historial filtrado en **CSV** o **JSON** (aislado por cliente), y los usuarios globales pueden ejecutar **Verificar cadena**.
