@@ -1,4 +1,4 @@
-import { h, seal, copyText } from "./lib.js";
+import { h, panel, seal, copyText } from "./lib.js";
 
 const root = document.getElementById("triage-root");
 const token = new URLSearchParams(location.search).get("token") ?? "";
@@ -62,8 +62,7 @@ function computeClientScore({ tee, emulator, webrtcLeak, detections }) {
 
 function render() {
   if (!token) {
-    root.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body stack" },
-      h("h1", {}, "Enlace inválido"),
+    root.replaceChildren(panel("Enlace inválido", h("div", { class: "body stack" },
       h("p", { class: "err" }, "Falta el token de triaje (?token=…). Solicita un nuevo enlace al equipo de seguridad."))));
     return;
   }
@@ -71,7 +70,7 @@ function render() {
   const consent = h("input", { type: "checkbox", required: true });
   const labelIn = h("input", { type: "text", placeholder: "Ej. Mi teléfono corporativo (opcional)" });
   const geoCb = h("input", { type: "checkbox" });
-  const apkIn = h("input", { type: "file", accept: ".apk", hidden: true });
+  const apkIn = h("input", { type: "file", accept: ".apk", class: "sr-hide" });
   const apkBtn = h("button", { type: "button", class: "btn small", onclick: () => apkIn.click() }, "Seleccionar archivo .apk");
   const apkInfo = h("p", { class: "hint" }, "Opcional: analiza un .apk sospechoso en memoria (SHA-256 y permisos) sin subirlo al servidor.");
   let apkMeta = null;
@@ -85,22 +84,20 @@ function render() {
   });
 
   const out = h("div", { class: "stack" });
-  const btn = h("button", { type: "submit", class: "btn primary", style: "width:100%;justify-content:center;padding:12px" }, "Ejecutar verificación de postura");
+  const btn = h("button", { type: "submit", class: "btn primary full" }, "Ejecutar verificación de postura");
 
-  const checkCard = (input, text) => h("label", {
-    style: "display:flex;align-items:flex-start;gap:10px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r);cursor:pointer;font-size:14px;line-height:1.4",
-  }, input, h("span", {}, text));
+  const checklistBox = h("div", { class: "wizard-checklist" },
+    h("label", {}, geoCb, h("span", {}, "Incluir ubicación aproximada (opcional, pedirá permiso del navegador)")),
+    h("label", {}, consent, h("span", {}, "Autorizo enviar estos metadatos técnicos de postura al equipo de seguridad.")));
 
-  const form = h("form", { class: "panel body stack", onsubmit: async (e) => {
+  const formEl = h("form", { class: "body stack", onsubmit: async (e) => {
     e.preventDefault();
     if (!consent.checked) return;
     btn.disabled = true;
 
-    const progressList = h("ul", { class: "stack", style: "gap:6px;padding-left:0;margin:0;list-style:none;font-size:14px" });
+    const progressList = h("ul", { class: "triage-steps" });
     const addStep = (txt) => progressList.append(h("li", {}, txt));
-    out.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body stack" },
-      h("h2", {}, "Verificando postura de seguridad…"),
-      progressList)));
+    out.replaceChildren(panel("Verificando postura de seguridad…", h("div", { class: "body stack" }, progressList)));
     out.scrollIntoView({ behavior: "smooth", block: "start" });
 
     try {
@@ -182,7 +179,7 @@ function render() {
         tee === false ? "Activa bloqueo con huella, rostro o PIN en los ajustes de seguridad del teléfono." : null,
         webrtc.leak ? "WebRTC expuso tu IP de conexión. Si navegas sin VPN es normal (es la IP de tu operador); si usas VPN, activa protección contra fugas WebRTC." : null,
         apkMeta?.dangerousPermissions?.length ? `El APK ${apkMeta.fileName} solicita permisos de alto riesgo (${apkMeta.dangerousPermissions.join(", ")}). No lo instales si proviene de WhatsApp/SMS o enlaces externos.` : null,
-        "Recomendación general: mantén desactivada la instalación de apps de orígenes desconocidos y configura DNS Privado (p. ej. dns.quad9.net) en Ajustes → Red.",
+        "Mantén desactivada la instalación de apps de orígenes desconocidos y configura DNS Privado (p. ej. dns.quad9.net) en Ajustes → Red.",
       ].filter(Boolean);
 
       const summaryText = [
@@ -191,32 +188,29 @@ function render() {
         `SO/Modelo: ${posture.os_version} · ${posture.model} (${posture.architecture || "—"})`,
         `TEE/Biometría: ${tee === true ? "Sí" : tee === false ? "No" : "No disponible"}`,
         `WebRTC: ${webrtc.leak ? `IPs visibles (${webrtc.candidates.join(", ")})` : "Sin exposición"}`,
+        data.ipIntel ? `Red: ${data.ipIntel.ip} · ${data.ipIntel.isp || "—"} (${[data.ipIntel.city, data.ipIntel.country].filter(Boolean).join(", ")})` : null,
         apkMeta ? `APK: ${apkMeta.fileName} · SHA-256: ${apkMeta.sha256}` : null,
         `Alertas: ${(data.detections ?? []).length ? data.detections.map((d) => `${d.technique} ${d.rule}`).join("; ") : "Ninguna"}`,
       ].filter(Boolean).join("\n");
 
-      out.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body stack" },
-        h("div", { class: "row" },
-          h("h2", { class: "grow" }, `Resultado: ${assessment.score}/100`),
-          seal(assessment.label, assessment.tone)),
-        h("p", { class: "muted" }, `Verificación enviada al equipo de seguridad de ${data.organization} (ID: ${data.deviceId}). Solo se compartieron metadatos técnicos.`),
-        h("div", { class: "stack" },
-          h("strong", {}, "Comprobaciones realizadas"),
-          progressList),
+      out.replaceChildren(panel(`Resultado: ${assessment.score}/100`, h("div", { class: "body stack" },
+        h("div", { class: "row" }, seal(assessment.label, assessment.tone), seal("Enviado", "ok")),
+        h("p", { class: "muted" }, `Verificación recibida por el equipo de seguridad de ${data.organization}. Solo se compartieron metadatos técnicos.`),
+        h("div", { class: "stack" }, h("strong", {}, "Comprobaciones realizadas"), progressList),
         h("dl", { class: "facts" },
-          h("dt", {}, "SO / Modelo"), h("dd", { style: "overflow-wrap:anywhere" }, `${posture.os_version} · ${posture.model}${posture.architecture ? ` (${posture.architecture})` : ""}`),
+          h("dt", {}, "SO / Modelo"), h("dd", {}, `${posture.os_version} · ${posture.model}${posture.architecture ? ` (${posture.architecture})` : ""}`),
           h("dt", {}, "Bloqueo TEE / Biometría"), h("dd", {}, tee === true ? seal("Activo", "ok") : tee === false ? seal("No detectado", "warn") : "—"),
           h("dt", {}, "Integridad Hardware"), h("dd", {}, emulator ? seal("Posible emulador", "warn") : seal("Dispositivo físico", "ok")),
           h("dt", {}, "Exposición WebRTC"), h("dd", {},
             webrtc.leak ? seal(`${webrtc.candidates.length} IP(s) visibles`, "warn") : seal("Sin exposición", "ok"),
-            webrtc.leak ? h("div", { class: "mono muted", style: "font-size:12px;margin-top:4px;overflow-wrap:anywhere" }, webrtc.candidates.join(", ")) : null),
+            webrtc.leak ? h("div", { class: "mono muted triage-sub" }, webrtc.candidates.join(", ")) : null),
           data.ipIntel ? [
             h("dt", {}, "Red / Operador (IP)"),
-            h("dd", { style: "overflow-wrap:anywhere" }, `${data.ipIntel.ip}${data.ipIntel.isp ? ` · ${data.ipIntel.isp}` : ""}${data.ipIntel.city || data.ipIntel.country ? ` (${[data.ipIntel.city, data.ipIntel.country].filter(Boolean).join(", ")})` : ""}`),
+            h("dd", {}, `${data.ipIntel.ip}${data.ipIntel.isp ? ` · ${data.ipIntel.isp}` : ""}${data.ipIntel.city || data.ipIntel.country ? ` (${[data.ipIntel.city, data.ipIntel.country].filter(Boolean).join(", ")})` : ""}`),
             data.ipIntel.reputation ? [h("dt", {}, "Reputación IP"), h("dd", {}, seal(data.ipIntel.reputation === "clean" ? "Limpia" : String(data.ipIntel.reputation), data.ipIntel.reputation === "malicious" ? "bad" : data.ipIntel.reputation === "suspicious" ? "warn" : "ok"))] : null,
           ] : null,
           geo ? [h("dt", {}, "Ubicación autorizada"), h("dd", {}, `${geo.lat.toFixed(4)}, ${geo.lon.toFixed(4)} (±${geo.accuracy_m}m)`)] : null,
-          apkMeta ? [h("dt", {}, "APK analizado"), h("dd", { class: "mono", style: "overflow-wrap:anywhere" }, `${apkMeta.fileName} · SHA-256 ${apkMeta.sha256.slice(0, 16)}…`)] : null),
+          apkMeta ? [h("dt", {}, "APK analizado"), h("dd", { class: "mono" }, `${apkMeta.fileName} · SHA-256 ${apkMeta.sha256.slice(0, 16)}…`)] : null),
         data.detections?.length
           ? h("div", { class: "stack" },
               h("strong", {}, `Alertas técnicas detectadas (${data.detections.length}):`),
@@ -230,18 +224,17 @@ function render() {
         h("div", {}, h("button", { type: "button", class: "btn small", onclick: () => copyText(summaryText, "Resumen copiado.") }, "Copiar resumen completo")))));
       out.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (ex) {
-      out.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body" }, h("p", { class: "err" }, ex.message))));
+      out.replaceChildren(panel("Error en la verificación", h("div", { class: "body" }, h("p", { class: "err" }, ex.message))));
     } finally { btn.disabled = false; }
   } },
-    h("h1", { style: "font-size:1.55rem" }, "Verificación de Postura Móvil"),
+    h("h1", { class: "triage-title" }, "Verificación de Postura Móvil"),
     h("p", { class: "muted" }, "Analiza únicamente metadatos técnicos del navegador y del sistema. Nunca lee mensajes SMS, llamadas, fotos ni archivos personales."),
     h("div", { class: "field" }, h("label", {}, "Identificador del equipo (opcional)"), labelIn),
     h("div", { class: "field" }, h("label", {}, "Analizar APK sospechoso localmente (opcional)"), h("div", { class: "row" }, apkIn, apkBtn), apkInfo),
-    checkCard(geoCb, "Incluir ubicación aproximada (opcional, pedirá permiso del navegador)"),
-    checkCard(consent, "Autorizo enviar estos metadatos técnicos de postura al equipo de seguridad."),
+    checklistBox,
     btn);
 
-  root.replaceChildren(form, out);
+  root.replaceChildren(h("div", { class: "panel" }, formEl), out);
 }
 
 render();

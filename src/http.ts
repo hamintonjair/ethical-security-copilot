@@ -101,6 +101,8 @@ export function createHttpApp(o: HttpOptions): http.Server {
         if (!checked.success) return send(res, 400, { error: "VALIDATION", issues: checked.error.issues.slice(0, 10) });
         const bm = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""));
         if (!bm) return send(res, 401, { error: "UNAUTHORIZED" });
+        const clientIp = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0].trim();
+        if (!checked.data.network_context.public_ip && clientIp) checked.data.network_context.public_ip = clientIp;
         const result = await verifyAndIngestTelemetry(o.store, {
           bearerToken: bm[1],
           timestamp: String(req.headers["x-timestamp"] ?? ""),
