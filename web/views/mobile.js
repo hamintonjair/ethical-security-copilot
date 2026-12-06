@@ -116,13 +116,14 @@ export async function mobileView(ctx) {
               h("h3", {}, `Desviaciones del Baseline (${drift.length})`),
               h("ul", {}, drift.map((dr) => h("li", {}, seal(dr.severity, SEV_TONE[dr.severity] ?? "warn"), " ", dr.detail))))
           : null,
-        canOps ? h("div", { class: "row" },
+        canOps && d.profile !== "web_triage" ? h("div", { class: "row" },
           h("button", { type: "button", class: "btn small", onclick: () => sendCmd("audit_now") }, "Auditar ahora"),
           h("button", { type: "button", class: "btn small", onclick: async () => {
             const v = await formDialog({ title: "Inhabilitar paquete sospechoso", submit: "Enviar orden", fields: [{ name: "package_name", label: "Nombre del paquete", required: true, placeholder: "com.example.suspect" }] });
             if (v) sendCmd("disable_package", v);
           } }, "Aislar paquete"),
-          h("button", { type: "button", class: "btn small danger", onclick: () => sendCmd("conditional_access_revoke") }, "Revocar acceso condicional")) : null,
+          h("button", { type: "button", class: "btn small danger", onclick: () => sendCmd("conditional_access_revoke") }, "Revocar acceso condicional"))
+          : d.profile === "web_triage" ? h("p", { class: "hint" }, "Modo Triaje Web (sin agente instalado): para volver a revisar este dispositivo, genera un nuevo enlace de Triaje Web.") : null,
         d.commands?.length ? h("details", {}, h("summary", {}, `Historial de comandos (${d.commands.length})`),
           h("ul", {}, d.commands.map((c) => h("li", {}, h("code", {}, c.command), ` · ${c.status} · ${fmtDate(c.createdAt)}`)))) : null)));
     } catch (e) { detailSlot.replaceChildren(errorBox(e)); }
