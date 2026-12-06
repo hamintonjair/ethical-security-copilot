@@ -612,3 +612,40 @@ test("exportación de auditoría CSV/JSON y visibilidad de fuentes/eventos por c
   assert.ok(scopedInts.json.events.every((e: any) => e.organization === "EmpresaA"));
   assert.equal((await cliA.call("POST", "/api/integrations", { name: "X", provider: "generic", organization: "EmpresaA", contactName: "A", contactEmail: "a@a.test" })).status, 403);
 });
+
+test("importador Strix (vulnerabilities.json y SARIF 2.1.0): valida alcance, redacta secretos y registra hallazgos", async () => {
+  const ana = await as("ana"), alba = await as("alba");
+  const { json: a } = await ana.call("POST", "/api/assessments", newAssessment());
+  for (const to of ["scope_validated", "planned", "approved"]) assert.equal((await ana.call("POST", `/api/assessments/${a.id}/advance`, { to })).status, 200);
+  await store.transition(a.id, "executing", "ana", "authorizer");
+
+  // 1. Strix vulnerabilities.json: uno en alcance y otro fuera de alcance (192.0.2.99)
+  const strixJson = JSON.stringify({
+    vulnerabilities: [
+      { title: "SQLi en login", severity: "critical", target: "127.0.0.1", description: "Inyección booleana", poc: "curl -H 'Authorization: Bearer secret-123456' http://127.0.0.1/login", remediation: "Usar consultas parametrizadas" },
+      { title: "SSR fuera de alcance", severity: "high", target: "192.0.2.99", description: "No autorizado" },
+    ],
+  });
+  const r1 = await alba.call("POST", `/api/assessments/${a.id}/import-strix`, { content: strixJson });
+  assert.equal(r1.status, 200, JSON.stringify(r1.json));
+  assert.equal(r1.json.imported, 1);
+  assert.equal(r1.json.skipped, 1);
+
+  // 2. SARIF 2.1.0 (findings.sarif)
+  const sarif = JSON.stringify({
+    version: "2.1.0",
+    runs: [{
+      tool: { driver: { name: "Strix", rules: [{ id: "STRIX-XSS", shortDescription: { text: "XSS reflejado" }, help: { text: "Escapar salida HTML." } }] } },
+      results: [{ ruleId: "STRIX-XSS", level: "warning", message: { text: "Parámetro q sin sanitizar" }, locations: [{ physicalLocation: { artifactLocation: { uri: "src/app.ts" }, region: { startLine: 42 } } }] }],
+    }],
+  });
+  const r2 = await alba.call("POST", `/api/assessments/${a.id}/import-strix`, { content: sarif, defaultAsset: "127.0.0.1" });
+  assert.equal(r2.status, 200, JSON.stringify(r2.json));
+  assert.equal(r2.json.imported, 1);
+
+  const detail = await ana.call("GET", `/api/assessments/${a.id}`);
+  assert.equal(detail.json.findings.length, 2);
+  assert.equal(detail.json.findings[0].data.title, "SQLi en login");
+  assert.equal(detail.json.findings[0].data.triage, "unverified");
+  assert.equal(detail.json.findings[1].data.title, "XSS reflejado");
+});

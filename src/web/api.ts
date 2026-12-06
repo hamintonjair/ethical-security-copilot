@@ -26,6 +26,7 @@ import { sendAlertIfDue } from "../alerts.js";
 import { redact } from "../redact.js";
 import { markdownToPdf } from "../pdf.js";
 import { buildExecutiveSummary, buildExecutiveReportMarkdown } from "../executive_report.js";
+import { parseStrixOrSarif } from "../strix_import.js";
 import { Auth, WEB_ROLES, type Session, type WebRole } from "./auth.js";
 
 const COOKIE = "esc_session";
@@ -319,6 +320,31 @@ export function createApi(ctx: ApiCtx) {
     const r = await createFinding(store, input, s.user.username, s.user.role);
     if (!r.ok) throw new HttpError(409, r.error, r.message ?? r.error);
     return { id: r.findingId };
+  });
+
+  const StrixImportIn = z.object({ content: z.string().min(2).max(2_000_000), defaultAsset: z.string().max(300).optional() });
+  route("POST", "/api/assessments/:id/import-strix", CAN.findings, async ({ s, params, body }) => {
+    const rec = await mustFind(params[0], s);
+    if (!rec.signatureValid) throw new HttpError(409, "SIGNATURE_INVALID", "La firma de la autorización no es válida.");
+    const input = StrixImportIn.parse(body);
+    const fallbackAsset = input.defaultAsset?.trim() || String((rec.a.scope[0] as any)?.value ?? "");
+    let items;
+    try { items = parseStrixOrSarif(input.content, fallbackAsset); }
+    catch (e) { throw new HttpError(400, "STRIX_PARSE_ERROR", (e as Error).message); }
+    const slice = items.slice(0, 100);
+    let imported = 0, skipped = 0;
+    const errors: string[] = [];
+    for (const item of slice) {
+      const parsed = FindingInput.parse({ ...item, assessmentId: params[0] });
+      const r = await createFinding(store, parsed, s.user.username, s.user.role);
+      if (r.ok) imported++;
+      else {
+        skipped++;
+        if (errors.length < 10) errors.push(`${item.title}: ${r.message ?? r.error}`);
+      }
+    }
+    await store.audit({ ...who(s), action: "strix:imported", assessmentId: params[0], payload: { total: slice.length, imported, skipped, via: "web" } });
+    return { total: slice.length, imported, skipped, errors };
   });
 
   /* ---------- Cadena de suministro (SBOM + OSV.dev) ---------- */

@@ -334,9 +334,39 @@ function findingsTab(ctx, d, reload) {
       x.riskHypotheses?.length ? [h("h3", {}, "Hipótesis de riesgo (sin verificar)"), h("ul", {}, x.riskHypotheses.map((f) => h("li", {}, f)))] : null,
       h("h3", {}, "Evidencia (redactada)"), x.evidence.map((e) => h("div", {}, h("p", {}, e.description), h("pre", { class: "report" }, e.redactedContent), e.reproSteps?.length ? h("ol", {}, e.reproSteps.map((s) => h("li", {}, s))) : null)),
       h("div", { class: "cols" }, h("div", {}, h("h3", {}, "Impacto de negocio"), h("p", {}, x.businessImpact)), h("div", {}, h("h3", {}, "Recomendación"), h("p", {}, x.recommendation)))))) : [empty("Sin hallazgos", "Los hallazgos aparecen aquí cuando el agente o un analista los registran.")];
+  const openImport = () => {
+    const defaultAsset = h("input", { type: "text", value: d.scope?.[0]?.value ?? "", placeholder: "Ej. https://miapp.com o 192.0.2.10" });
+    const jsonArea = h("textarea", { rows: 8, required: true, placeholder: "Pega aquí el contenido de vulnerabilities.json (Strix) o findings.sarif (SARIF 2.1.0)…" });
+    const fileIn = h("input", { type: "file", accept: ".json,.sarif,application/json", onchange: async (e) => {
+      const f = e.target.files?.[0];
+      if (f) jsonArea.value = await f.text();
+    } });
+    const err = h("p", { class: "err", hidden: true, role: "alert" });
+    const submitBtn = h("button", { type: "submit", class: "btn primary" }, "Importar hallazgos");
+    formBox.replaceChildren(panel("Importar resultados de Strix / SARIF 2.1.0", h("form", { class: "body stack", onsubmit: async (e) => {
+      e.preventDefault(); err.hidden = true; submitBtn.disabled = true;
+      try {
+        const r = await api("POST", `/api/assessments/${d.id}/import-strix`, { content: jsonArea.value, defaultAsset: defaultAsset.value.trim() || undefined });
+        toast(`Importación lista: ${r.imported} agregado(s), ${r.skipped} omitido(s).`);
+        if (r.errors?.length) err.textContent = `Algunos se omitieron: ${r.errors.join(" | ")}`, err.hidden = false;
+        if (r.imported > 0) reload();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+      finally { submitBtn.disabled = false; }
+    } },
+      h("p", { class: "muted" }, "Sube o pega el archivo vulnerabilities.json o findings.sarif generado por Strix (strix -n --target ...). Cada hallazgo se valida contra el alcance autorizado y entra en estado «Sin verificar» para triaje."),
+      h("div", { class: "field" }, h("label", {}, "Cargar archivo (.json / .sarif)"), fileIn),
+      h("div", { class: "field" }, h("label", {}, "Activo por defecto en alcance"), defaultAsset, h("span", { class: "hint" }, "Se usa cuando un resultado del reporte no trae una URL/IP en alcance.")),
+      h("div", { class: "field" }, h("label", {}, "Contenido JSON / SARIF"), jsonArea),
+      err,
+      h("div", { class: "row" }, submitBtn, h("button", { type: "button", class: "btn", onclick: () => formBox.replaceChildren() }, "Cancelar")))));
+    formBox.scrollIntoView({ block: "start" });
+  };
+
   return h("div", { class: "stack" },
-    panel("Hallazgos", h("div", {}, list), canWrite ? h("button", { class: "btn small primary", disabled: !open, title: open ? "" : "Disponible cuando la evaluación ya tuvo ejecuciones", onclick: () => { formBox.replaceChildren(findingForm(d, () => reload())); formBox.scrollIntoView({ block: "start" }); } }, "Registrar hallazgo") : null),
-    formBox, canWrite && !open ? h("p", { class: "hint" }, "Se pueden registrar hallazgos cuando la evaluación ya tuvo ejecuciones (estado «En ejecución» o posterior).") : null);
+    panel("Hallazgos", h("div", {}, list), canWrite ? h("div", { class: "row" },
+      h("button", { class: "btn small primary", disabled: !open, title: open ? "" : "Disponible cuando la evaluación ya tuvo ejecuciones", onclick: () => { formBox.replaceChildren(findingForm(d, () => reload())); formBox.scrollIntoView({ block: "start" }); } }, "Registrar hallazgo"),
+      h("button", { class: "btn small", disabled: !open, title: open ? "" : "Disponible cuando la evaluación ya tuvo ejecuciones", onclick: openImport }, "Importar Strix / SARIF")) : null),
+    formBox, canWrite && !open ? h("p", { class: "hint" }, "Se pueden registrar o importar hallazgos cuando la evaluación ya tuvo ejecuciones (estado «En ejecución» o posterior).") : null);
 }
 
 function aiAssistPanel(ctx, d, reload) {
