@@ -18,38 +18,59 @@ export async function mobileView(ctx) {
   const detailSlot = h("div", { class: "stack" });
   const reload = () => ctx.go("#/movil", true);
 
-  const generateEnroll = async () => {
+  const generateTriageLink = async () => {
     const isGlobal = !ctx.me?.user?.organization;
     const fields = [
       ...(isGlobal ? [{ name: "organization", label: "Cliente / Organización", required: true }] : []),
-      { name: "label", label: "Etiqueta del dispositivo / usuario", required: true, placeholder: "Ej. Celular Gerencia - Pixel 8" },
-      { name: "profile", label: "Perfil de despliegue", type: "select", value: "web_triage", options: Object.entries(PROFILE_LABEL) },
+      { name: "label", label: "Nombre de la persona o equipo", required: true, placeholder: "Ej. Hamilton - Celular personal" },
     ];
     const v = await formDialog({
-      title: "Enrolar dispositivo o generar enlace de Triaje Web",
-      intro: "Token de un solo uso (TTL 15 min) bajo política Zero-Content (solo metadatos técnicos, sin leer mensajes, llamadas ni archivos personales).",
+      title: "Generar enlace de Triaje Web (sin instalar nada)",
+      intro: "Crea un enlace de un solo uso (15 min) para que el usuario revise la postura de su celular desde el navegador.",
+      submit: "Crear enlace",
+      fields,
+    });
+    if (!v) return;
+    try {
+      const r = await api("POST", "/api/mobile/enroll-tokens", { ...v, profile: "web_triage" });
+      const triageUrl = `${window.location.origin}/app/mobile-check.html?token=${encodeURIComponent(r.token)}`;
+      await confirmDialog({
+        title: "Enlace listo para enviar",
+        confirm: "Cerrar",
+        body: h("div", { class: "stack" },
+          h("p", { class: "muted" }, "Envía este enlace al celular (por WhatsApp, correo o chat). Solo funciona una vez y no lee mensajes ni fotos:"),
+          h("pre", { class: "report" }, triageUrl),
+          h("div", { class: "row" },
+            h("button", { type: "button", class: "btn small primary", onclick: () => copyText(triageUrl, "Enlace copiado.") }, "Copiar enlace"),
+            h("a", { class: "btn small", href: triageUrl, target: "_blank" }, "Abrir aquí"))),
+      });
+    } catch (e) { toast(e.message, true); }
+  };
+
+  const generateAgentToken = async () => {
+    const isGlobal = !ctx.me?.user?.organization;
+    const fields = [
+      ...(isGlobal ? [{ name: "organization", label: "Cliente / Organización", required: true }] : []),
+      { name: "label", label: "Etiqueta del equipo", required: true, placeholder: "Ej. Lab Android Root" },
+      { name: "profile", label: "Tipo de agente", type: "select", value: "agent_root", options: [["agent_root", "Agente Root / CLI (audit-agent.mjs)"], ["agent_standard", "Agente Estándar / API"]] },
+    ];
+    const v = await formDialog({
+      title: "Token para agente externo (avanzado)",
+      intro: "Para scripts CLI o integraciones que envían telemetría firmada con HMAC-SHA256 a POST /api/ingest/device.",
       submit: "Generar token",
       fields,
     });
     if (!v) return;
     try {
       const r = await api("POST", "/api/mobile/enroll-tokens", v);
-      const triageUrl = `${window.location.origin}/app/mobile-check.html?token=${encodeURIComponent(r.token)}`;
+      const cmd = `node integrations/mobile/audit-agent.mjs --url ${window.location.origin} --enroll ${r.token}`;
       await confirmDialog({
-        title: "Token generado (se muestra una sola vez)",
+        title: "Token de agente (se muestra una sola vez)",
         confirm: "Cerrar",
         body: h("div", { class: "stack" },
-          r.profile === "web_triage"
-            ? [
-                h("p", { class: "muted" }, "Envía este enlace de un solo uso al teléfono para ejecutar el triaje en el navegador sin instalar apps:"),
-                h("pre", { class: "report" }, triageUrl),
-                h("button", { type: "button", class: "btn small primary", onclick: () => copyText(triageUrl, "Enlace de triaje copiado.") }, "Copiar enlace"),
-              ]
-            : [
-                h("p", { class: "muted" }, "Usa este token en el agente móvil (Perfil A/B) para completar el handshake en POST /api/devices/enroll:"),
-                h("pre", { class: "report" }, r.token),
-                h("button", { type: "button", class: "btn small primary", onclick: () => copyText(r.token, "Token copiado.") }, "Copiar token"),
-              ]),
+          h("p", { class: "muted" }, "Ejecuta este comando en el equipo donde corre el agente:"),
+          h("pre", { class: "report" }, cmd),
+          h("button", { type: "button", class: "btn small primary", onclick: () => copyText(cmd, "Comando copiado.") }, "Copiar comando")),
       });
     } catch (e) { toast(e.message, true); }
   };
@@ -154,9 +175,11 @@ export async function mobileView(ctx) {
     title: "Defensa Móvil",
     node: h("div", { class: "stack" },
       h("div", { class: "page-head" },
-        h("div", {}, h("h1", {}, "Telemetría, Triaje y Defensa Móvil (MTD)"),
-          h("p", {}, "Política Zero-Content: solo metadatos técnicos, postura del SO, hashes SHA-256, detección MITRE ATT&CK y triaje web sin instalación.")),
-        ctx.can("openIncident") ? h("button", { class: "btn primary", onclick: generateEnroll }, "Enrolar / Enlace Triaje Web") : null),
+        h("div", {}, h("h1", {}, "Defensa Móvil y Triaje Web"),
+          h("p", {}, "Revisa la seguridad de cualquier celular con un enlace sin instalar apps (Zero-Content: nunca lee mensajes, llamadas ni fotos).")),
+        ctx.can("openIncident") ? h("div", { class: "row" },
+          h("button", { class: "btn primary", onclick: generateTriageLink }, "Generar enlace de Triaje Web"),
+          h("button", { class: "btn", onclick: generateAgentToken }, "Agente CLI (avanzado)")) : null),
       panel(`Dispositivos registrados (${devices.length})`,
         devices.length
           ? h("div", { class: "table-wrap" }, h("table", {},
