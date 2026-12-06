@@ -102,6 +102,7 @@ Módulos de evaluación incluidos: `config_audit`, `tcp_port_check`, `http_heade
 - **Reporte Ejecutivo Mensual (`GET /api/reports/executive`):** consolidado de métricas por cliente o global exportable en **PDF**.
 - **Alertas y Cloudflare WAF por cliente:** overrides por `organization` con respaldo global.
 - **Exportación de auditoría:** descarga en **CSV** y **JSON** desde **Auditoría** (`GET /api/audit/export`) respetando el aislamiento por cliente.
+- **Defensa Móvil (MTD) bajo política Zero-Content:** enrolamiento de un solo uso (`POST /api/devices/enroll`), ingesta firmada HMAC-SHA256 (`POST /api/ingest/device`), **Triaje Web Zero-Install** (`/app/mobile-check.html?token=...` + `POST /api/mobile/triage` con análisis local de APK en memoria), motor de **Baseline/Drift**, reglas **MITRE ATT&CK for Mobile** (`T1417`, `T1557`, `T1624`, `T1407`, `T1437`), playbooks de contención, Kill switch por dispositivo, soporte WebUSB y agente CLI de referencia en [`integrations/mobile/audit-agent.mjs`](integrations/mobile/audit-agent.mjs). *(Nota: sondas TCP JA4 crudas y servidor DNS DoT/UDP requieren un proxy/edge externo fuera de Render).*
 
 El manual de uso (conceptos, flujo, catálogo de módulos, herramientas MCP, mapa de cobertura frente a OWASP/MITRE, solución de problemas) está en [`web/manual.md`](web/manual.md) y en el menú **Manual** de la consola.
 

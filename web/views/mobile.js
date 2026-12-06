@@ -1,0 +1,156 @@
+import { h, api, panel, empty, seal, fmtDate, toast, copyText, formDialog, confirmDialog, errorBox } from "../lib.js";
+
+const PROFILE_LABEL = {
+  web_triage: "Triaje Web (Zero-Install)",
+  agent_root: "Agente Root (Magisk)",
+  agent_standard: "Agente Estándar (MDM/Play)",
+  dns_gateway: "DNS Privado (DoT/DoH)",
+  webadb: "Auditoría USB (WebADB)",
+};
+const SEV_TONE = { critical: "bad", high: "bad", medium: "warn", low: "mute", info: "mute" };
+
+export async function mobileView(ctx) {
+  let devices = [];
+  try { devices = await api("GET", "/api/mobile/devices"); }
+  catch (e) { return { crumb: "Defensa Móvil", node: errorBox(e) }; }
+
+  let selectedId = devices[0]?.id ?? null;
+  const detailSlot = h("div", { class: "stack" });
+  const reload = () => ctx.go("#/movil", true);
+
+  const generateEnroll = async () => {
+    const isGlobal = !ctx.me?.user?.organization;
+    const fields = [
+      ...(isGlobal ? [{ name: "organization", label: "Cliente / Organización", required: true }] : []),
+      { name: "label", label: "Etiqueta del dispositivo / usuario", required: true, placeholder: "Ej. Celular Gerencia - Pixel 8" },
+      { name: "profile", label: "Perfil de despliegue", type: "select", value: "web_triage", options: Object.entries(PROFILE_LABEL) },
+    ];
+    const v = await formDialog({
+      title: "Enrolar dispositivo o generar enlace de Triaje Web",
+      intro: "Token de un solo uso (TTL 15 min) bajo política Zero-Content (solo metadatos técnicos, sin leer mensajes, llamadas ni archivos personales).",
+      submit: "Generar token",
+      fields,
+    });
+    if (!v) return;
+    try {
+      const r = await api("POST", "/api/mobile/enroll-tokens", v);
+      const triageUrl = `${window.location.origin}/app/mobile-check.html?token=${encodeURIComponent(r.token)}`;
+      await confirmDialog({
+        title: "Token generado (se muestra una sola vez)",
+        confirm: "Cerrar",
+        body: h("div", { class: "stack" },
+          r.profile === "web_triage"
+            ? [
+                h("p", { class: "muted" }, "Envía este enlace de un solo uso al teléfono para ejecutar el triaje en el navegador sin instalar apps:"),
+                h("pre", { class: "report" }, triageUrl),
+                h("button", { type: "button", class: "btn small primary", onclick: () => copyText(triageUrl, "Enlace de triaje copiado.") }, "Copiar enlace"),
+              ]
+            : [
+                h("p", { class: "muted" }, "Usa este token en el agente móvil (Perfil A/B) para completar el handshake en POST /api/devices/enroll:"),
+                h("pre", { class: "report" }, r.token),
+                h("button", { type: "button", class: "btn small primary", onclick: () => copyText(r.token, "Token copiado.") }, "Copiar token"),
+              ]),
+      });
+    } catch (e) { toast(e.message, true); }
+  };
+
+  const loadDetail = async (id) => {
+    if (!id) { detailSlot.replaceChildren(); return; }
+    selectedId = id;
+    try {
+      const d = await api("GET", `/api/mobile/devices/${id}`);
+      const latest = d.telemetry?.[0];
+      const detections = latest?.detections ?? [];
+      const drift = latest?.drift ?? [];
+      const canOps = ctx.can("openIncident");
+
+      const sendCmd = async (command, extra = {}) => {
+        try {
+          await api("POST", `/api/mobile/devices/${d.id}/commands`, { command, params: extra });
+          toast(`Orden «${command}» encolada para el dispositivo.`);
+          loadDetail(d.id);
+        } catch (e) { toast(e.message, true); }
+      };
+
+      const toggleKill = async () => {
+        const next = !d.killSwitch;
+        if (next && !(await confirmDialog({ title: `Activar Kill Switch en ${d.label}`, danger: true, confirm: "Detener dispositivo", body: h("p", { class: "muted" }, "El dispositivo dejará de aceptar telemetría de inmediato.") }))) return;
+        try {
+          await api("POST", `/api/mobile/devices/${d.id}/kill`, { active: next });
+          toast(next ? "Kill switch activado en el dispositivo." : "Dispositivo reactivado.");
+          reload();
+        } catch (e) { toast(e.message, true); }
+      };
+
+      detailSlot.replaceChildren(panel(`Dispositivo: ${d.label} (${d.organization})`, h("div", { class: "body stack" },
+        h("div", { class: "row" },
+          seal(PROFILE_LABEL[d.profile] ?? d.profile, "mute"),
+          d.killSwitch ? seal("Kill switch activo", "bad") : seal("Activo", "ok"),
+          canOps ? h("button", { type: "button", class: `btn small ${d.killSwitch ? "" : "danger"}`, onclick: toggleKill }, d.killSwitch ? "Reactivar dispositivo" : "Kill switch") : null),
+        h("dl", { class: "facts" },
+          h("dt", {}, "ID"), h("dd", { class: "mono" }, d.id),
+          h("dt", {}, "SO / Modelo"), h("dd", {}, `${d.posture?.os_version || "—"} · ${d.posture?.model || "—"}`),
+          h("dt", {}, "SELinux / TEE"), h("dd", {}, `${d.posture?.selinux_status || "—"} · Hardware Keystore/TEE: ${d.posture?.hardware_backed_keystore === true ? "Sí" : d.posture?.hardware_backed_keystore === false ? "No" : "—"}`),
+          h("dt", {}, "CA de usuario / WebRTC"), h("dd", {}, `CAs: ${d.posture?.user_ca_certs_count ?? 0} · Fuga WebRTC: ${d.network?.webrtc_leak_detected ? "SÍ" : "No"}`),
+          h("dt", {}, "IP pública"), h("dd", { class: "mono" }, d.network?.public_ip || "—"),
+          h("dt", {}, "Última señal"), h("dd", {}, d.lastSeen ? fmtDate(d.lastSeen) : "—")),
+        detections.length
+          ? h("div", { class: "stack" },
+              h("h3", {}, `Reglas MITRE ATT&CK / Postura activadas (${detections.length})`),
+              ...detections.map((x) => h("div", { class: "finding" },
+                h("div", { class: "row" }, h("strong", { class: "grow" }, x.rule), seal(x.technique, "mute"), seal(x.severity, SEV_TONE[x.severity] ?? "warn")),
+                h("p", { class: "muted" }, x.detail))))
+          : h("p", {}, seal("Sin amenazas MITRE detectadas en el último reporte", "ok")),
+        drift.length
+          ? h("div", { class: "stack" },
+              h("h3", {}, `Desviaciones del Baseline (${drift.length})`),
+              h("ul", {}, drift.map((dr) => h("li", {}, seal(dr.severity, SEV_TONE[dr.severity] ?? "warn"), " ", dr.detail))))
+          : null,
+        canOps ? h("div", { class: "row" },
+          h("button", { type: "button", class: "btn small", onclick: () => sendCmd("audit_now") }, "Auditar ahora"),
+          h("button", { type: "button", class: "btn small", onclick: async () => {
+            const v = await formDialog({ title: "Inhabilitar paquete sospechoso", submit: "Enviar orden", fields: [{ name: "package_name", label: "Nombre del paquete", required: true, placeholder: "com.example.suspect" }] });
+            if (v) sendCmd("disable_package", v);
+          } }, "Aislar paquete"),
+          h("button", { type: "button", class: "btn small danger", onclick: () => sendCmd("conditional_access_revoke") }, "Revocar acceso condicional")) : null,
+        d.commands?.length ? h("details", {}, h("summary", {}, `Historial de comandos (${d.commands.length})`),
+          h("ul", {}, d.commands.map((c) => h("li", {}, h("code", {}, c.command), ` · ${c.status} · ${fmtDate(c.createdAt)}`)))) : null)));
+    } catch (e) { detailSlot.replaceChildren(errorBox(e)); }
+  };
+
+  if (selectedId) loadDetail(selectedId);
+
+  const webUsbOut = h("p", { class: "muted" }, "Conecta un teléfono Android por USB (con Depuración USB activada) en Chrome o Edge para verificar conectividad WebUSB.");
+  const testWebUsb = async () => {
+    if (!navigator.usb) { webUsbOut.textContent = "Este navegador no soporta WebUSB (usa Chrome o Edge de escritorio)."; return; }
+    try {
+      const dev = await navigator.usb.requestDevice({ filters: [{ classCode: 255, subclassCode: 66, protocolCode: 1 }] });
+      webUsbOut.textContent = `✓ Dispositivo ADB autorizado por USB: ${dev.productName || "Android"} (VID: 0x${dev.vendorId.toString(16)}, PID: 0x${dev.productId.toString(16)}).`;
+    } catch (e) { webUsbOut.textContent = `Conexión USB cancelada o sin dispositivo ADB (${e.message}).`; }
+  };
+
+  return {
+    crumb: "Defensa Móvil",
+    title: "Defensa Móvil",
+    node: h("div", { class: "stack" },
+      h("div", { class: "page-head" },
+        h("div", {}, h("h1", {}, "Telemetría, Triaje y Defensa Móvil (MTD)"),
+          h("p", {}, "Política Zero-Content: solo metadatos técnicos, postura del SO, hashes SHA-256, detección MITRE ATT&CK y triaje web sin instalación.")),
+        ctx.can("openIncident") ? h("button", { class: "btn primary", onclick: generateEnroll }, "Enrolar / Enlace Triaje Web") : null),
+      panel(`Dispositivos registrados (${devices.length})`,
+        devices.length
+          ? h("div", { class: "table-wrap" }, h("table", {},
+              h("thead", {}, h("tr", {}, ["Dispositivo", "Organización", "Perfil", "Estado", "Última señal"].map((t) => h("th", {}, t)))),
+              h("tbody", {}, devices.map((d) => h("tr", { class: "link", tabindex: "0", onclick: () => loadDetail(d.id) },
+                h("td", {}, h("strong", {}, d.label)),
+                h("td", {}, d.organization),
+                h("td", {}, PROFILE_LABEL[d.profile] ?? d.profile),
+                h("td", {}, d.killSwitch ? seal("Kill switch", "bad") : seal("Activo", "ok")),
+                h("td", {}, d.lastSeen ? fmtDate(d.lastSeen) : "—"))))))
+          : empty("Sin dispositivos", "Genera un enlace de Triaje Web (Perfil C) o un token de agente para enrolar el primer dispositivo.")),
+      detailSlot,
+      panel("Auditoría USB puntual (WebUSB / ADB)", h("div", { class: "body stack" },
+        webUsbOut,
+        h("div", {}, h("button", { type: "button", class: "btn small", onclick: testWebUsb }, "Detectar dispositivo Android por USB"))))),
+  };
+}

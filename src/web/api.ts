@@ -27,6 +27,7 @@ import { redact } from "../redact.js";
 import { markdownToPdf } from "../pdf.js";
 import { buildExecutiveSummary, buildExecutiveReportMarkdown } from "../executive_report.js";
 import { parseStrixOrSarif } from "../strix_import.js";
+import { MobileEnrollCreateIn, MobileCommandIn, createEnrollToken, listMobileDevices, getMobileDeviceDetail, queueMobileCommand, setMobileKillSwitch } from "../mobile_mtd.js";
 import { Auth, WEB_ROLES, type Session, type WebRole } from "./auth.js";
 
 const COOKIE = "esc_session";
@@ -835,6 +836,34 @@ export function createApi(ctx: ApiCtx) {
     mustGlobal(s);
     if (!await store.deleteSecurityIntegration(params[0], s.user.username)) throw new HttpError(404, "NOT_FOUND", "La integración no existe.");
     return { ok: true };
+  });
+
+  /* ---------- Defensa Móvil (MTD: Telemetría, Triaje Web y Comandos) ---------- */
+  route("GET", "/api/mobile/devices", CAN.read, async ({ s }) => listMobileDevices(store, isGlobal(s) ? null : s.user.organization!));
+  route("POST", "/api/mobile/enroll-tokens", CAN.openIncident, async ({ s, body }) => {
+    const input = MobileEnrollCreateIn.parse({
+      ...body,
+      organization: isGlobal(s) ? body?.organization : s.user.organization!,
+    });
+    return createEnrollToken(store, input, s.user.username);
+  });
+  route("GET", "/api/mobile/devices/:id", CAN.read, async ({ s, params }) => {
+    const d = await getMobileDeviceDetail(store, params[0]);
+    if (!d || !canAccessOrg(s, d.organization)) throw new HttpError(404, "NOT_FOUND", "Dispositivo no encontrado.");
+    return d;
+  });
+  route("POST", "/api/mobile/devices/:id/commands", CAN.openIncident, async ({ s, params, body }) => {
+    const d = await getMobileDeviceDetail(store, params[0]);
+    if (!d || !canAccessOrg(s, d.organization)) throw new HttpError(404, "NOT_FOUND", "Dispositivo no encontrado.");
+    const input = MobileCommandIn.parse(body);
+    return queueMobileCommand(store, params[0], input, s.user.username, s.user.role);
+  });
+  route("POST", "/api/mobile/devices/:id/kill", CAN.killOn, async ({ s, params, body }) => {
+    const d = await getMobileDeviceDetail(store, params[0]);
+    if (!d || !canAccessOrg(s, d.organization)) throw new HttpError(404, "NOT_FOUND", "Dispositivo no encontrado.");
+    const active = body?.active !== false;
+    await setMobileKillSwitch(store, params[0], active, s.user.username, s.user.role);
+    return { ok: true, killSwitch: active };
   });
 
   route("POST", "/api/incidents/:id/ai-assist", CAN.incidentWork, async ({ s, params, body }) => {

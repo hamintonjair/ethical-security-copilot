@@ -6,6 +6,7 @@ import { Store } from "../src/store.js";
 import { Auth } from "../src/web/auth.js";
 import { hotp } from "../src/web/totp.js";
 import { createHttpApp } from "../src/http.js";
+import { createHmac } from "node:crypto";
 
 const KEY = Buffer.from("web-signing-key-web-signing-key-1234");
 const TOKEN = "t".repeat(16) + "0123456789abcdef0123456789abcdef";
@@ -666,4 +667,77 @@ test("importador Strix (vulnerabilities.json y SARIF 2.1.0): valida alcance, red
   // Verificar que osint_recon aparece en /api/modules
   const mods = await ana.call("GET", "/api/modules");
   assert.ok(mods.json.some((m: any) => m.id === "osint_recon"));
+});
+
+test("defensa móvil (MTD): enrolamiento, ingesta HMAC, baseline/drift, reglas MITRE, triaje web y kill switch", async () => {
+  const ana = await as("ana");
+
+  // 1. Crear token de enrolamiento y enrolar dispositivo
+  const tok = await ana.call("POST", "/api/mobile/enroll-tokens", { organization: "EmpresaA", label: "Pixel Gerencia", profile: "agent_root" });
+  assert.equal(tok.status, 200, JSON.stringify(tok.json));
+  const enrRes = await fetch(base + "/api/devices/enroll", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: tok.json.token }) });
+  assert.equal(enrRes.status, 200);
+  const dev = await enrRes.json();
+  assert.ok(dev.device_id && dev.device_token && dev.hmac_secret_key);
+  // Token de un solo uso: segundo intento falla
+  const reuse = await fetch(base + "/api/devices/enroll", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: tok.json.token }) });
+  assert.equal(reuse.status, 401);
+
+  const sendTelemetry = async (bodyObj: any, badSig = false) => {
+    const raw = JSON.stringify(bodyObj);
+    const ts = new Date().toISOString();
+    const sig = badSig ? "0".repeat(64) : createHmac("sha256", dev.hmac_secret_key).update(ts + raw).digest("hex");
+    return fetch(base + "/api/ingest/device", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dev.device_token}`, "X-Timestamp": ts, "X-Signature": sig },
+      body: raw,
+    });
+  };
+
+  // Firma inválida -> 401
+  assert.equal((await sendTelemetry({ device_id: dev.device_id, telemetry_source: "agent_root" }, true)).status, 401);
+
+  // 2. Baseline inicial limpio
+  const bRes = await sendTelemetry({
+    schema_version: "1.1.0", device_id: dev.device_id, telemetry_source: "agent_root", telemetry_type: "baseline",
+    posture: { os_version: "14", selinux_status: "Enforcing", magisk_modules: ["audit-agent-core"], user_ca_certs_count: 0, hardware_backed_keystore: true },
+    events: [{ category: "package_audit", package_name: "com.bank.app", cert_fingerprint: "AA:BB", installer: "play_store" }],
+  });
+  assert.equal(bRes.status, 200);
+
+  // 3. Reporte posterior con Drift + MITRE T1417, T1557, T1624, T1407
+  const dRes = await sendTelemetry({
+    schema_version: "1.1.0", device_id: dev.device_id, telemetry_source: "agent_root", telemetry_type: "delta",
+    posture: { os_version: "14", selinux_status: "Permissive", magisk_modules: ["audit-agent-core", "rogue-mod"], user_ca_certs_count: 1 },
+    events: [
+      { category: "package_audit", package_name: "com.bank.app", cert_fingerprint: "CC:DD", installer: "play_store" },
+      { category: "package_audit", package_name: "com.evil.rat", installer: "unknown_sideload", dangerous_permissions: ["BIND_ACCESSIBILITY_SERVICE"] },
+      { category: "memory_audit", process: "app_process", library_path: "/data/local/tmp/frida-agent.so" },
+    ],
+  });
+  assert.equal(dRes.status, 200);
+  const dJson = await dRes.json();
+  const techs = new Set(dJson.detections.map((x: any) => x.technique));
+  assert.ok(techs.has("T1417") && techs.has("T1557") && techs.has("T1624") && techs.has("T1407"), JSON.stringify(dJson.detections));
+  assert.ok(dJson.drift.some((x: any) => x.kind === "cert_mutation"));
+
+  // 4. Triaje Web Zero-Install (Perfil C)
+  const wTok = await ana.call("POST", "/api/mobile/enroll-tokens", { organization: "EmpresaA", label: "iPhone Ventas", profile: "web_triage" });
+  const triRes = await fetch(base + "/api/mobile/triage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: wTok.json.token, posture: { os_version: "18.1", hardware_backed_keystore: false }, network_context: { webrtc_leak_detected: true } }),
+  });
+  assert.equal(triRes.status, 200);
+  const triJson = await triRes.json();
+  assert.ok(triJson.detections.length >= 2);
+
+  // 5. Comando remoto y Kill Switch por dispositivo
+  assert.equal((await ana.call("POST", `/api/mobile/devices/${dev.device_id}/commands`, { command: "audit_now" })).status, 200);
+  const nextIngest = await (await sendTelemetry({ device_id: dev.device_id, telemetry_source: "agent_root", posture: {}, events: [] })).json();
+  assert.equal(nextIngest.pendingCommands.length, 1);
+  assert.equal(nextIngest.pendingCommands[0].command, "audit_now");
+
+  assert.equal((await ana.call("POST", `/api/mobile/devices/${dev.device_id}/kill`, { active: true })).status, 200);
+  assert.equal((await sendTelemetry({ device_id: dev.device_id, telemetry_source: "agent_root", posture: {}, events: [] })).status, 403);
 });

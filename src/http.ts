@@ -17,6 +17,7 @@ import { OAuth, OAuthError } from "./oauth.js";
 import { createApi } from "./web/api.js";
 import { securityHeaders, serveStatic } from "./web/static.js";
 import { SecurityEventIn } from "./schemas.js";
+import { DeviceEnrollIn, MobileTelemetryIn, enrollDevice, submitWebTriage, verifyAndIngestTelemetry } from "./mobile_mtd.js";
 
 const HTTP_ROLES = ["agent", "analyst", "auditor"] as const;
 type HttpRole = (typeof HTTP_ROLES)[number];
@@ -76,6 +77,60 @@ export function createHttpApp(o: HttpOptions): http.Server {
         } catch (e) { if (e instanceof OAuthError) return send(res, e.status, { error: e.code, error_description: e.message }); throw e; }
       }
       if (path === "/") { res.writeHead(302, { Location: "/app/" }); return void res.end(); }
+      if (path === "/web/mobile-check" || path === "/app/mobile-check") {
+        res.writeHead(302, { Location: `/app/mobile-check.html${qs ? `?${qs}` : ""}` });
+        return void res.end();
+      }
+      if (path === "/api/devices/enroll") {
+        if (req.method !== "POST") return send(res, 405, { error: "METHOD_NOT_ALLOWED" });
+        const b = await readBody(req);
+        const parsed = DeviceEnrollIn.safeParse(b);
+        if (!parsed.success) return send(res, 400, { error: "VALIDATION", issues: parsed.error.issues });
+        const enrolled = await enrollDevice(o.store, parsed.data);
+        if (!enrolled) return send(res, 401, { error: "INVALID_ENROLL_TOKEN", message: "Token de enrolamiento inválido, usado o expirado." });
+        return send(res, 200, enrolled);
+      }
+      if (path === "/api/ingest/device") {
+        if (req.method !== "POST") return send(res, 405, { error: "METHOD_NOT_ALLOWED" });
+        const chunks: Buffer[] = []; let size = 0;
+        for await (const c of req) { size += (c as Buffer).length; if (size > 512_000) return send(res, 413, { error: "BODY_TOO_LARGE" }); chunks.push(c as Buffer); }
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        let parsedJson: unknown;
+        try { parsedJson = JSON.parse(rawBody); } catch { return send(res, 400, { error: "INVALID_JSON" }); }
+        const checked = MobileTelemetryIn.safeParse(parsedJson);
+        if (!checked.success) return send(res, 400, { error: "VALIDATION", issues: checked.error.issues.slice(0, 10) });
+        const bm = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""));
+        if (!bm) return send(res, 401, { error: "UNAUTHORIZED" });
+        const result = await verifyAndIngestTelemetry(o.store, {
+          bearerToken: bm[1],
+          timestamp: String(req.headers["x-timestamp"] ?? ""),
+          signature: String(req.headers["x-signature"] ?? ""),
+          rawBody,
+          payload: checked.data,
+        });
+        if (!result.ok) return send(res, result.status, { error: result.code, message: result.message });
+        return send(res, 200, result);
+      }
+      if (path === "/api/mobile/triage") {
+        if (req.method !== "POST") return send(res, 405, { error: "METHOD_NOT_ALLOWED" });
+        const b = await readBody(req, 256_000);
+        const token = typeof b?.token === "string" ? b.token : "";
+        if (!token) return send(res, 400, { error: "MISSING_TOKEN" });
+        const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0].trim();
+        const nc = typeof b.network_context === "object" && b.network_context ? { ...b.network_context } : {};
+        if (!nc.public_ip && ip) nc.public_ip = ip;
+        const result = await submitWebTriage(o.store, token, {
+          schema_version: "1.1.0",
+          timestamp_utc: new Date().toISOString(),
+          telemetry_type: "baseline",
+          label: typeof b.label === "string" ? b.label : undefined,
+          posture: typeof b.posture === "object" && b.posture ? b.posture : {},
+          network_context: nc,
+          events: Array.isArray(b.events) ? b.events : [],
+        });
+        if (!result) return send(res, 401, { error: "INVALID_TRIAGE_TOKEN", message: "Enlace de triaje inválido, usado o expirado." });
+        return send(res, 200, result);
+      }
       const hook = /^\/hooks\/security\/([0-9a-fA-F-]{36})$/.exec(path);
       if (hook) {
         if (req.method !== "POST") return send(res, 405, { error: "METHOD_NOT_ALLOWED" });

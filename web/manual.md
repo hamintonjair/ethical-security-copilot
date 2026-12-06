@@ -75,3 +75,11 @@ Para cuando a la organización o titular lo están atacando **ahora mismo**. Man
 - **Alertas por webhook y Cloudflare WAF por cliente**: un Autorizador global puede definir valores por defecto y overrides por empresa; un Autorizador de empresa configura únicamente los de su propia organización.
 - **Fuentes de seguridad y correlación**: los usuarios globales conectan agentes externos (Wazuh, Fail2ban, Cloudflare o webhooks firmados con HMAC-SHA256) en `/hooks/security/:id`; los Autorizadores de empresa pueden consultar en solo lectura las fuentes y eventos recibidos de su organización.
 - **Auditoría y exportación**: en **Auditoría** puedes descargar el historial filtrado en **CSV** o **JSON** (aislado por cliente), y los usuarios globales pueden ejecutar **Verificar cadena**.
+
+## 8. Defensa Móvil (MTD) y Triaje Web Zero-Install
+
+Módulo fundamentado en **NIST SP 800-124 Rev. 2**, **OWASP MASVS** y **MITRE ATT&CK for Mobile** bajo política estricta **Zero-Content** (solo metadatos técnicos; nunca lee SMS, llamadas, fotos ni bases de datos de apps).
+
+- **Triaje Web Zero-Install** (`/app/mobile-check.html?token=...`): desde **Defensa Móvil → Enrolar / Enlace Triaje Web**, genera un enlace de un solo uso para revisar postura del navegador móvil (Client Hints, WebGL, WebAuthn TEE, fugas WebRTC, geolocalización opcional y análisis local de APK en memoria por SHA-256 sin subir el archivo).
+- **Agentes / Enrolamiento HMAC (`POST /api/devices/enroll` + `POST /api/ingest/device`)**: compara cada reporte contra el **Baseline** inicial del dispositivo, detecta desviaciones (*drift*) y evalúa reglas **MITRE ATT&CK** (`T1417`, `T1557`, `T1624`, `T1407`, `T1437`), con playbooks de contención y **Kill switch** por dispositivo.
+- **Auditoría USB puntual (WebUSB)**: permite detectar dispositivos Android conectados por USB con depuración autorizada desde Chrome/Edge.
