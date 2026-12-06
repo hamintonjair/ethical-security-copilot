@@ -71,7 +71,7 @@ function render() {
   const consent = h("input", { type: "checkbox", required: true });
   const labelIn = h("input", { type: "text", placeholder: "Ej. Mi teléfono corporativo (opcional)" });
   const geoCb = h("input", { type: "checkbox" });
-  const apkIn = h("input", { type: "file", accept: ".apk", style: "display:none" });
+  const apkIn = h("input", { type: "file", accept: ".apk", hidden: true });
   const apkBtn = h("button", { type: "button", class: "btn small", onclick: () => apkIn.click() }, "Seleccionar archivo .apk");
   const apkInfo = h("p", { class: "hint" }, "Opcional: analiza un .apk sospechoso en memoria (SHA-256 y permisos) sin subirlo al servidor.");
   let apkMeta = null;
@@ -96,7 +96,7 @@ function render() {
     if (!consent.checked) return;
     btn.disabled = true;
 
-    const progressList = h("ul", { class: "stack", style: "gap:6px;padding-left:18px;font-size:14px" });
+    const progressList = h("ul", { class: "stack", style: "gap:6px;padding-left:0;margin:0;list-style:none;font-size:14px" });
     const addStep = (txt) => progressList.append(h("li", {}, txt));
     out.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body stack" },
       h("h2", {}, "Verificando postura de seguridad…"),
@@ -204,12 +204,19 @@ function render() {
           h("strong", {}, "Comprobaciones realizadas"),
           progressList),
         h("dl", { class: "facts" },
-          h("dt", {}, "SO / Modelo"), h("dd", {}, `${posture.os_version} · ${posture.model}${posture.architecture ? ` (${posture.architecture})` : ""}`),
+          h("dt", {}, "SO / Modelo"), h("dd", { style: "overflow-wrap:anywhere" }, `${posture.os_version} · ${posture.model}${posture.architecture ? ` (${posture.architecture})` : ""}`),
           h("dt", {}, "Bloqueo TEE / Biometría"), h("dd", {}, tee === true ? seal("Activo", "ok") : tee === false ? seal("No detectado", "warn") : "—"),
           h("dt", {}, "Integridad Hardware"), h("dd", {}, emulator ? seal("Posible emulador", "warn") : seal("Dispositivo físico", "ok")),
-          h("dt", {}, "Exposición WebRTC"), h("dd", {}, webrtc.leak ? seal(`IPs: ${webrtc.candidates.join(", ")}`, "warn") : seal("Sin exposición", "ok")),
+          h("dt", {}, "Exposición WebRTC"), h("dd", {},
+            webrtc.leak ? seal(`${webrtc.candidates.length} IP(s) visibles`, "warn") : seal("Sin exposición", "ok"),
+            webrtc.leak ? h("div", { class: "mono muted", style: "font-size:12px;margin-top:4px;overflow-wrap:anywhere" }, webrtc.candidates.join(", ")) : null),
+          data.ipIntel ? [
+            h("dt", {}, "Red / Operador (IP)"),
+            h("dd", { style: "overflow-wrap:anywhere" }, `${data.ipIntel.ip}${data.ipIntel.isp ? ` · ${data.ipIntel.isp}` : ""}${data.ipIntel.city || data.ipIntel.country ? ` (${[data.ipIntel.city, data.ipIntel.country].filter(Boolean).join(", ")})` : ""}`),
+            data.ipIntel.reputation ? [h("dt", {}, "Reputación IP"), h("dd", {}, seal(data.ipIntel.reputation === "clean" ? "Limpia" : String(data.ipIntel.reputation), data.ipIntel.reputation === "malicious" ? "bad" : data.ipIntel.reputation === "suspicious" ? "warn" : "ok"))] : null,
+          ] : null,
           geo ? [h("dt", {}, "Ubicación autorizada"), h("dd", {}, `${geo.lat.toFixed(4)}, ${geo.lon.toFixed(4)} (±${geo.accuracy_m}m)`)] : null,
-          apkMeta ? [h("dt", {}, "APK analizado"), h("dd", { class: "mono" }, `${apkMeta.fileName} · SHA-256 ${apkMeta.sha256.slice(0, 16)}…`)] : null),
+          apkMeta ? [h("dt", {}, "APK analizado"), h("dd", { class: "mono", style: "overflow-wrap:anywhere" }, `${apkMeta.fileName} · SHA-256 ${apkMeta.sha256.slice(0, 16)}…`)] : null),
         data.detections?.length
           ? h("div", { class: "stack" },
               h("strong", {}, `Alertas técnicas detectadas (${data.detections.length}):`),

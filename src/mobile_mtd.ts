@@ -1,8 +1,10 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { z } from "zod";
 import { newToken, sha256 } from "./crypto.js";
 import type { Store } from "./store.js";
 import { sendAlertIfDue } from "./alerts.js";
+import { enrichIocs } from "./threat_intel.js";
 
 export const MOBILE_PROFILES = ["agent_root", "agent_standard", "web_triage", "dns_gateway", "webadb"] as const;
 export type MobileProfile = (typeof MOBILE_PROFILES)[number];
@@ -57,6 +59,7 @@ export const MobileTelemetryIn = z.object({
       lon: z.number(),
       accuracy_m: z.number().optional(),
     }).optional(),
+    ip_intel: z.record(z.string(), z.unknown()).optional(),
   }).default({}),
   events: z.array(z.record(z.string(), z.unknown())).max(500).default([]),
 });
@@ -353,11 +356,49 @@ export async function submitWebTriage(
   return { deviceId, organization: tok.organization as string, ...res };
 }
 
+const isPrivateOrCgnat = (ip: string) =>
+  /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|fc|fd|fe80)/i.test(ip);
+
+async function enrichPublicIp(ip?: string) {
+  const clean = (ip ?? "").trim();
+  if (!clean || !isIP(clean) || isPrivateOrCgnat(clean)) return null;
+  const out: Record<string, unknown> = { ip: clean };
+  try {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 2200);
+    try {
+      const r = await fetch(`https://ipwho.is/${encodeURIComponent(clean)}`, { signal: ac.signal, headers: { Accept: "application/json" } });
+      if (r.ok) {
+        const j: any = await r.json();
+        if (j?.success !== false) {
+          out.country = j.country || null;
+          out.city = j.city || null;
+          out.region = j.region || null;
+          out.isp = j.connection?.isp || j.connection?.org || null;
+          out.asn = j.connection?.asn ? `AS${j.connection.asn}` : null;
+        }
+      }
+    } finally { clearTimeout(t); }
+  } catch { /* best-effort */ }
+  try {
+    const ti = await enrichIocs({ ips: [clean] });
+    const item = ti.items[0];
+    if (item) {
+      out.reputation = item.verdict;
+      out.reputationDetail = item.details.join("; ");
+    }
+  } catch { /* best-effort */ }
+  return out;
+}
+
 async function recordTelemetry(
   store: Store,
   dev: any,
   payload: z.infer<typeof MobileTelemetryIn>,
-): Promise<{ ok: true; drift: DriftItem[]; detections: MitreDetection[]; pendingCommands: any[] }> {
+): Promise<{ ok: true; drift: DriftItem[]; detections: MitreDetection[]; pendingCommands: any[]; ipIntel?: Record<string, unknown> | null }> {
+  const ipIntel = await enrichPublicIp(payload.network_context.public_ip);
+  if (ipIntel) payload.network_context.ip_intel = ipIntel;
+
   const baseline = dev.baseline_json as MobileBaseline | null;
   let drift: DriftItem[] = [];
   if (!baseline) {
@@ -399,7 +440,7 @@ async function recordTelemetry(
     [dev.id],
   )).map((c) => ({ id: c.id, command: c.command, params: c.params_json, createdAt: iso(c.created_at) }));
 
-  return { ok: true, drift, detections, pendingCommands: pending };
+  return { ok: true, drift, detections, pendingCommands: pending, ipIntel };
 }
 
 export async function listMobileDevices(store: Store, organization?: string | null) {

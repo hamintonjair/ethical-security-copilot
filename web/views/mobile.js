@@ -124,6 +124,12 @@ export async function mobileView(ctx) {
           h("dt", {}, "WebGL / Emulador"), h("dd", {}, `${d.posture?.webgl_renderer || "—"} · ${d.posture?.emulator_suspected ? "Posible emulador" : "Hardware físico"}`),
           h("dt", {}, "CA de usuario / WebRTC"), h("dd", {}, `CAs: ${d.posture?.user_ca_certs_count ?? 0} · WebRTC: ${d.network?.webrtc_leak_detected ? `IPs visibles (${(d.network?.webrtc_candidates ?? []).join(", ")})` : "Sin exposición"}`),
           h("dt", {}, "IP pública"), h("dd", { class: "mono" }, d.network?.public_ip || "—"),
+          d.network?.ip_intel ? [
+            h("dt", {}, "Operador / Ubicación (IP)"),
+            h("dd", {}, `${d.network.ip_intel.isp || "—"} · ${[d.network.ip_intel.city, d.network.ip_intel.country].filter(Boolean).join(", ") || "—"} ${d.network.ip_intel.asn ? `(${d.network.ip_intel.asn})` : ""}`),
+            h("dt", {}, "Reputación IP"),
+            h("dd", {}, seal(d.network.ip_intel.reputation === "clean" ? "Limpia" : String(d.network.ip_intel.reputation || "—"), d.network.ip_intel.reputation === "malicious" ? "bad" : d.network.ip_intel.reputation === "suspicious" ? "warn" : "ok")),
+          ] : null,
           d.network?.authorized_geo ? [h("dt", {}, "Ubicación autorizada"), h("dd", {}, `${Number(d.network.authorized_geo.lat).toFixed(4)}, ${Number(d.network.authorized_geo.lon).toFixed(4)} (±${d.network.authorized_geo.accuracy_m ?? "?"}m)`)] : null,
           h("dt", {}, "Última señal"), h("dd", {}, d.lastSeen ? fmtDate(d.lastSeen) : "—")),
         latest?.payload?.events?.length
@@ -154,6 +160,20 @@ export async function mobileView(ctx) {
           } }, "Aislar paquete"),
           h("button", { type: "button", class: "btn small danger", onclick: () => sendCmd("conditional_access_revoke") }, "Revocar acceso condicional"))
           : d.profile === "web_triage" ? h("p", { class: "hint" }, "Modo Triaje Web (sin agente instalado): para volver a revisar este dispositivo, genera un nuevo enlace de Triaje Web.") : null,
+        d.telemetry?.length ? h("details", { open: d.telemetry.length > 1 }, h("summary", {}, `Historial de red y movimientos (${d.telemetry.length})`),
+          h("div", { class: "table-wrap" }, h("table", {},
+            h("thead", {}, h("tr", {}, ["Fecha", "IP pública", "Operador / Ciudad (IP)", "GPS autorizado", "Origen"].map((t) => h("th", {}, t)))),
+            h("tbody", {}, d.telemetry.map((t) => {
+              const nc = t.payload?.network_context ?? {};
+              const ii = nc.ip_intel ?? {};
+              const g = nc.authorized_geo;
+              return h("tr", {},
+                h("td", {}, fmtDate(t.receivedAt)),
+                h("td", { class: "mono" }, nc.public_ip || "—"),
+                h("td", {}, [ii.isp, [ii.city, ii.country].filter(Boolean).join(", ")].filter(Boolean).join(" · ") || "—"),
+                h("td", {}, g ? `${Number(g.lat).toFixed(4)}, ${Number(g.lon).toFixed(4)}` : "—"),
+                h("td", {}, t.source));
+            }))))) : null,
         d.commands?.length ? h("details", {}, h("summary", {}, `Historial de comandos (${d.commands.length})`),
           h("ul", {}, d.commands.map((c) => h("li", {}, h("code", {}, c.command), ` · ${c.status} · ${fmtDate(c.createdAt)}`)))) : null)));
     } catch (e) { detailSlot.replaceChildren(errorBox(e)); }
