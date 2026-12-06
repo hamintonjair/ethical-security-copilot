@@ -61,18 +61,37 @@ let crumb, killSlot, killBar, content, navEl;
 
 function shell() {
   const u = ctx.me.user;
+  let collapsed = false;
+  try { collapsed = localStorage.getItem("esc:rail-collapsed") === "1"; } catch {}
   navEl = h("nav", { class: "nav", "aria-label": "Principal" }, NAV.filter(([, , ok]) => ok()).map(([href, label]) => h("a", { href }, label)));
   crumb = h("div", { class: "crumb" });
   killSlot = h("div", { class: "kill" });
   killBar = h("div", { hidden: true });
   content = h("main", { class: "content", id: "main", tabindex: "-1" });
-  root.replaceChildren(h("div", { class: "app" },
+  let appEl;
+  const railBtn = h("button", {
+    type: "button",
+    class: "btn small rail-toggle",
+    "aria-expanded": String(!collapsed),
+    "aria-label": collapsed ? "Mostrar menú" : "Ocultar menú",
+    title: collapsed ? "Mostrar menú" : "Ocultar menú",
+    onclick: () => {
+      collapsed = !collapsed;
+      appEl.classList.toggle("rail-collapsed", collapsed);
+      railBtn.setAttribute("aria-expanded", String(!collapsed));
+      railBtn.setAttribute("aria-label", collapsed ? "Mostrar menú" : "Ocultar menú");
+      railBtn.setAttribute("title", collapsed ? "Mostrar menú" : "Ocultar menú");
+      try { localStorage.setItem("esc:rail-collapsed", collapsed ? "1" : "0"); } catch {}
+    },
+  }, "☰");
+  appEl = h("div", { class: collapsed ? "app rail-collapsed" : "app" },
     h("aside", { class: "rail" },
       h("div", { class: "brand" }, "Ethical Security Copilot", h("small", {}, "Autorizar, aprobar, auditar")), navEl,
       h("div", { class: "rail-foot" }, h("strong", {}, u.displayName || u.username), h("span", {}, ROLE[u.role]),
         h("span", { class: "muted" }, u.organization ? `Cliente: ${u.organization}` : "Acceso global"),
         h("button", { class: "btn ghost", onclick: logout }, "Cerrar sesión"))),
-    h("div", { class: "main" }, h("header", { class: "topbar" }, crumb, killSlot), killBar, content)));
+    h("div", { class: "main" }, h("header", { class: "topbar" }, railBtn, crumb, killSlot), killBar, content));
+  root.replaceChildren(appEl);
   paintKill();
   if (!location.hash) location.hash = "#/"; else renderRoute();
 }
