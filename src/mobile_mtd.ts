@@ -66,6 +66,9 @@ export const MobileTelemetryIn = z.object({
       ip: z.string().max(80),
       family: z.string().max(16).optional(),
     })).max(32).optional(),
+    camera_active_now: z.boolean().optional(),
+    mic_active_now: z.boolean().optional(),
+    browser_permissions: z.record(z.string(), z.string().max(32)).optional(),
   }).default({}),
   network_context: z.object({
     public_ip: z.string().max(80).optional(),
@@ -188,6 +191,7 @@ export function evaluateMitreRules(
       const pkg = String(ev.package_name ?? "desconocido");
       const perms = Array.isArray(ev.dangerous_permissions) ? ev.dangerous_permissions.map(String) : [];
       const hasAccess = perms.some((p) => /ACCESSIBILITY|NOTIFICATION_LISTENER/i.test(p));
+      const spyPerms = perms.filter((p) => /CAMERA|RECORD_AUDIO|READ_SMS|RECEIVE_SMS|SEND_SMS|READ_CALL_LOG|PROCESS_OUTGOING_CALLS|BIND_DEVICE_ADMIN|BIND_ACCESSIBILITY_SERVICE|SYSTEM_ALERT_WINDOW/i.test(p));
       if (ev.installer === "unknown_sideload" && hasAccess) {
         out.push({
           rule: "Abuso de Accesibilidad + Sideloading",
@@ -195,6 +199,14 @@ export function evaluateMitreRules(
           severity: "critical",
           target: pkg,
           detail: `Paquete instalado fuera de tienda (${pkg}) solicita permisos de Accesibilidad / Notificaciones (${perms.join(", ")}).`,
+        });
+      } else if (spyPerms.length >= 2 || spyPerms.some((p) => /BIND_DEVICE_ADMIN|READ_SMS|READ_CALL_LOG/i.test(p))) {
+        out.push({
+          rule: "Permisos sensibles de posible Stalkerware / Espionaje",
+          technique: "T1636",
+          severity: ev.installer === "unknown_sideload" || spyPerms.some((p) => /BIND_DEVICE_ADMIN|ACCESSIBILITY/i.test(p)) ? "critical" : "high",
+          target: pkg,
+          detail: `La aplicación ${pkg} posee permisos intrusivos (${spyPerms.join(", ")}). Verifica si es legítima o revócale el permiso.`,
         });
       }
       if (typeof ev.apk_sha256 === "string" && knownBadIocs.has(ev.apk_sha256.toLowerCase())) {
@@ -204,6 +216,30 @@ export function evaluateMitreRules(
           severity: "critical",
           target: pkg,
           detail: `El SHA-256 de ${pkg} coincide con un IoC malicioso registrado.`,
+        });
+      }
+    }
+
+    if (ev.category === "sensor_audit" && ev.active_now === true) {
+      const sensor = String(ev.sensor ?? "");
+      const app = String(ev.app ?? "proceso desconocido");
+      const appPath = String(ev.app_path ?? "");
+      const suspiciousPath = /temp|appdata\\local\\temp|downloads|public|programdata/i.test(appPath);
+      if (sensor === "webcam") {
+        out.push({
+          rule: `Cámara activa en este instante (${app})`,
+          technique: "T1125",
+          severity: suspiciousPath ? "critical" : "medium",
+          target: app,
+          detail: `El registro de privacidad del sistema indica que «${app}» mantiene abierta la cámara ahora mismo${appPath ? ` (${appPath})` : ""}.`,
+        });
+      } else if (sensor === "microphone") {
+        out.push({
+          rule: `Micrófono activo en este instante (${app})`,
+          technique: "T1123",
+          severity: suspiciousPath ? "critical" : "medium",
+          target: app,
+          detail: `El registro de privacidad del sistema indica que «${app}» mantiene abierto el micrófono ahora mismo${appPath ? ` (${appPath})` : ""}.`,
         });
       }
     }
@@ -300,6 +336,16 @@ export function evaluateMitreRules(
       technique: "Postura Host",
       severity: "high",
       detail: "Al menos un perfil del firewall local se reportó en estado OFF.",
+    });
+  }
+  const bp = payload.posture.browser_permissions ?? {};
+  if (bp.camera === "granted" || bp.microphone === "granted") {
+    const grantedList = [bp.camera === "granted" ? "Cámara" : null, bp.microphone === "granted" ? "Micrófono" : null].filter(Boolean).join(" y ");
+    out.push({
+      rule: `Permiso persistente de ${grantedList} concedido en navegador`,
+      technique: "Postura Privacidad",
+      severity: "low",
+      detail: `El navegador tiene permiso permanente concedido para ${grantedList}. Revisa los permisos de sitios web si no lo reconoces.`,
     });
   }
   const ipTz = typeof (payload.network_context.ip_intel as any)?.timezone === "string" ? String((payload.network_context.ip_intel as any).timezone) : "";
@@ -648,6 +694,7 @@ export function buildMobileDeviceReport(d: NonNullable<Awaited<ReturnType<typeof
   const flows = events.filter((e) => e.category === "network_flow");
   const ports = events.filter((e) => e.category === "listening_port");
   const pkgs = events.filter((e) => e.category === "package_audit" || e.category === "process_audit");
+  const sensors = events.filter((e) => e.category === "sensor_audit");
 
   const lines: string[] = [
     `# Diagnóstico de Defensa Móvil / Endpoint: ${d.label}`,
@@ -689,10 +736,15 @@ export function buildMobileDeviceReport(d: NonNullable<Awaited<ReturnType<typeof
     ...(ports.length === 0 && flows.length === 0 ? ["- Sin conexiones o puertos reportados en este perfil."] : []),
     "",
     `## 6. Procesos / Paquetes Auditados (${pkgs.length})`,
-    ...(pkgs.slice(0, 30).map((pk) => `- \`${pk.package_name || pk.process || "item"}\`${pk.apk_sha256 ? ` · SHA-256: \`${String(pk.apk_sha256).slice(0, 16)}…\`` : ""}${pk.memory_kb ? ` · RAM: ${Math.round(Number(pk.memory_kb) / 1024)} MB` : ""}`)),
+    ...(pkgs.slice(0, 30).map((pk) => `- \`${pk.package_name || pk.process || "item"}\`${pk.apk_sha256 ? ` · SHA-256: \`${String(pk.apk_sha256).slice(0, 16)}…\`` : ""}${pk.memory_kb ? ` · RAM: ${Math.round(Number(pk.memory_kb) / 1024)} MB` : ""}${Array.isArray(pk.dangerous_permissions) && pk.dangerous_permissions.length ? ` · Permisos sensibles: ${pk.dangerous_permissions.join(", ")}` : ""}`)),
     ...(pkgs.length === 0 ? ["- Sin paquetes/procesos listados en este corte."] : []),
     "",
-    `## 7. Historial de Movimientos de Red (${d.telemetry.length})`,
+    `## 7. Escudo Anti-Espionaje: Auditoría de Sensores (Cámara y Micrófono) (${sensors.length})`,
+    `- **Estado en vivo:** Cámara=${p.camera_active_now ? "ACTIVA AHORA" : "Libre / Inactiva"} · Micrófono=${p.mic_active_now ? "ACTIVO AHORA" : "Libre / Inactivo"}`,
+    ...(sensors.slice(0, 25).map((s) => `- **${s.sensor === "webcam" ? "Cámara" : "Micrófono"}** — App: \`${s.app}\` · Estado: ${s.active_now ? "**EN USO AHORA**" : "Inactivo"} · Último uso: ${s.last_used_utc || "—"}${s.app_path ? ` (\`${s.app_path}\`)` : ""}`)),
+    ...(sensors.length === 0 ? ["- Sin registros de acceso a sensores en este perfil."] : []),
+    "",
+    `## 8. Historial de Movimientos de Red (${d.telemetry.length})`,
     ...d.telemetry.slice(0, 15).map((t) => {
       const nc = t.payload?.network_context ?? {};
       const info = nc.ip_intel ?? {};

@@ -55,6 +55,100 @@ function collectLocalInterfaces() {
   return out;
 }
 
+function filetimeHexToIso(hexStr) {
+  try {
+    const ticks = BigInt(hexStr);
+    if (ticks <= 0n) return null;
+    const ms = Number(ticks / 10000n - 11644473600000n);
+    if (!Number.isFinite(ms) || ms < 946684800000 || ms > 4102444800000) return null;
+    return new Date(ms).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+function collectWindowsSensorAudit() {
+  const sensorEvents = [];
+  const seen = new Set();
+  let cameraActiveNow = false;
+  let micActiveNow = false;
+
+  for (const sensor of ["webcam", "microphone"]) {
+    for (const rootKey of ["HKCU", "HKLM"]) {
+      const regPath = `${rootKey}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\${sensor}`;
+      const raw = sh(`reg query "${regPath}" /s`, 4000);
+      if (!raw) continue;
+
+      const blocks = raw.split(/\r?\n(?=\s*HKEY_)/i);
+      for (const block of blocks) {
+        const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        if (!lines.length) continue;
+        const header = lines[0];
+        const marker = `\\ConsentStore\\${sensor}\\`;
+        const idx = header.toLowerCase().indexOf(marker.toLowerCase());
+        if (idx === -1) continue;
+        const sub = header.slice(idx + marker.length).trim();
+        if (!sub || sub.toLowerCase() === "nonpackaged") continue;
+
+        let startHex = null;
+        let stopHex = null;
+        let consentVal = "";
+        for (const l of lines.slice(1)) {
+          const mStart = /^LastUsedTimeStart\s+REG_QWORD\s+(0x[0-9a-fA-F]+|\d+)/i.exec(l);
+          if (mStart) startHex = mStart[1];
+          const mStop = /^LastUsedTimeStop\s+REG_QWORD\s+(0x[0-9a-fA-F]+|\d+)/i.exec(l);
+          if (mStop) stopHex = mStop[1];
+          const mVal = /^Value\s+REG_SZ\s+(.+)$/i.exec(l);
+          if (mVal) consentVal = mVal[1].trim();
+        }
+        if (!startHex) continue;
+
+        let startTicks = 0n;
+        let stopTicks = 0n;
+        try { startTicks = BigInt(startHex); } catch {}
+        try { stopTicks = stopHex ? BigInt(stopHex) : 0n; } catch {}
+        if (startTicks <= 0n) continue;
+
+        const isActive = startTicks > 0n && stopTicks === 0n;
+        if (isActive && sensor === "webcam") cameraActiveNow = true;
+        if (isActive && sensor === "microphone") micActiveNow = true;
+
+        let appName = sub;
+        let appPath = "";
+        if (sub.toLowerCase().startsWith("nonpackaged\\")) {
+          appPath = sub.slice("NonPackaged\\".length).replace(/#/g, "\\");
+          const parts = appPath.split("\\");
+          appName = parts[parts.length - 1] || appPath;
+        } else {
+          appName = sub.replace(/_[a-z0-9]{10,16}$/i, "");
+        }
+
+        const dedupKey = `${sensor}:${(appPath || appName).toLowerCase()}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+
+        const lastIso = filetimeHexToIso(stopTicks > 0n ? stopHex : startHex);
+        sensorEvents.push({
+          category: "sensor_audit",
+          sensor,
+          app: appName.slice(0, 120),
+          app_path: appPath ? appPath.slice(0, 220) : undefined,
+          consent: consentVal || "Allow",
+          active_now: isActive,
+          last_used_utc: lastIso || undefined,
+        });
+      }
+    }
+  }
+
+  sensorEvents.sort((a, b) => {
+    if (a.active_now !== b.active_now) return a.active_now ? -1 : 1;
+    return String(b.last_used_utc || "").localeCompare(String(a.last_used_utc || ""));
+  });
+
+  return { cameraActiveNow, micActiveNow, sensorEvents: sensorEvents.slice(0, 40) };
+}
+
 function collectWindowsTelemetry() {
   const pidToProc = new Map();
   const procList = [];
@@ -154,12 +248,16 @@ function collectWindowsTelemetry() {
     else if (hasOn) firewallEnabled = true;
   }
 
+  const sensors = collectWindowsSensorAudit();
+
   return {
     firewallEnabled,
+    cameraActiveNow: sensors.cameraActiveNow,
+    micActiveNow: sensors.micActiveNow,
     processesCount: procList.length,
     openPortsCount: seenListen.size,
     activeConnectionsCount: seenFlow.size,
-    events: [...listeningPorts, ...activeFlows, ...topProcs].slice(0, 220),
+    events: [...sensors.sensorEvents, ...listeningPorts, ...activeFlows, ...topProcs].slice(0, 260),
   };
 }
 
@@ -168,18 +266,58 @@ function collectPosixOrAndroidTelemetry(isAndroid) {
   let openPortsCount = 0;
   let activeConnectionsCount = 0;
   let processesCount = 0;
+  let cameraActiveNow = false;
+  let micActiveNow = false;
 
   if (isAndroid) {
-    const pkgs = sh("pm list packages -3 2>/dev/null", 6000)
-      .split(/\r?\n/)
-      .map((l) => l.replace(/^package:/, "").trim())
-      .filter(Boolean);
-    for (const pkg of pkgs.slice(0, 80)) {
+    const SENSITIVE_PERMS = [
+      "CAMERA",
+      "RECORD_AUDIO",
+      "READ_SMS",
+      "RECEIVE_SMS",
+      "SEND_SMS",
+      "READ_CALL_LOG",
+      "PROCESS_OUTGOING_CALLS",
+      "ACCESS_FINE_LOCATION",
+      "SYSTEM_ALERT_WINDOW",
+      "BIND_ACCESSIBILITY_SERVICE",
+      "BIND_NOTIFICATION_LISTENER_SERVICE",
+      "BIND_DEVICE_ADMIN",
+    ];
+    const pkgLines = sh("pm list packages -3 -i 2>/dev/null", 6000).split(/\r?\n/).filter(Boolean);
+    for (const rawLine of pkgLines.slice(0, 45)) {
+      const m = /^package:([^\s]+)(?:\s+installer=(.+))?$/.exec(rawLine.trim());
+      if (!m) continue;
+      const pkg = m[1];
+      const instRaw = (m[2] || "").trim();
+      const installer = /vending|play|galaxy|xiaomi|huawei/i.test(instRaw)
+        ? "play_store"
+        : (!instRaw || instRaw === "null" || /packageinstaller/i.test(instRaw) ? "unknown_sideload" : instRaw.slice(0, 40));
+
+      const dump = sh(`dumpsys package ${pkg} 2>/dev/null`, 2500);
+      const granted = [];
+      if (dump) {
+        for (const p of SENSITIVE_PERMS) {
+          const reGranted = new RegExp(`android\\.permission\\.${p}:\\s*granted=true`, "i");
+          const reService = new RegExp(`android\\.permission\\.${p}`, "i");
+          if (reGranted.test(dump) || (p.startsWith("BIND_") && reService.test(dump))) {
+            granted.push(p);
+          }
+        }
+      }
       events.push({
         category: "package_audit",
         package_name: pkg,
-        installer: "user_installed",
+        installer,
+        dangerous_permissions: granted,
       });
+    }
+
+    const camDump = sh("dumpsys media.camera 2>/dev/null", 3000);
+    const activeCamMatch = /Client(?:\s+Name|\[\d+\])?[:\s]+([a-zA-Z0-9._]+)/i.exec(camDump);
+    if (activeCamMatch && !/empty|none/i.test(activeCamMatch[1])) {
+      cameraActiveNow = true;
+      events.unshift({ category: "sensor_audit", sensor: "webcam", app: activeCamMatch[1], active_now: true, last_used_utc: new Date().toISOString() });
     }
   }
 
@@ -223,10 +361,12 @@ function collectPosixOrAndroidTelemetry(isAndroid) {
 
   return {
     firewallEnabled: undefined,
+    cameraActiveNow,
+    micActiveNow,
     processesCount,
     openPortsCount,
     activeConnectionsCount,
-    events: events.slice(0, 220),
+    events: events.slice(0, 250),
   };
 }
 
@@ -278,6 +418,8 @@ function buildTelemetryPayload(cfg, telemetryType) {
       open_ports_count: extra.openPortsCount,
       active_connections_count: extra.activeConnectionsCount,
       processes_count: extra.processesCount,
+      camera_active_now: extra.cameraActiveNow,
+      mic_active_now: extra.micActiveNow,
       interfaces: collectLocalInterfaces(),
     },
     network_context: {},
@@ -337,6 +479,13 @@ async function handlePendingCommands(baseUrl, cfg, commands) {
       const out = pkg ? sh(`su -c "pm disable-user --user 0 ${pkg}"`) : "";
       status = out ? "done" : "failed";
       result = { package_name: pkg, output: out || "No se pudo deshabilitar (requiere Android Root)." };
+    } else if (cmd.command === "revoke_permission" && process.platform !== "win32" && sh("getprop ro.build.version.release")) {
+      const pkg = String(cmd.params?.package_name || "").replace(/[^a-zA-Z0-9._]/g, "");
+      const rawPerm = String(cmd.params?.permission || "").replace(/[^a-zA-Z0-9._]/g, "");
+      const fullPerm = rawPerm.startsWith("android.permission.") ? rawPerm : `android.permission.${rawPerm}`;
+      const out = pkg && rawPerm ? (sh(`su -c "pm revoke ${pkg} ${fullPerm}"`) || sh(`pm revoke ${pkg} ${fullPerm}`)) : "";
+      status = pkg && rawPerm ? "done" : "failed";
+      result = { message: `Permiso ${fullPerm} revocado en ${pkg}.`, output: out || "Ejecutado" };
     } else {
       status = "unsupported";
       result = { message: `Orden '${cmd.command}' aplica solo a Android con agente privilegiado; registrada como revisada.` };
@@ -413,8 +562,9 @@ async function main() {
       const p = payload.posture;
       const timeStr = new Date().toLocaleTimeString("es-CO");
       console.log(
-        `[${timeStr}] ✓ Reporte enviado (${payload.telemetry_type}) · RAM ${p.memory_used_pct}% (${p.memory_gb} GB) · ` +
-        `Puertos: ${p.open_ports_count} · Conexiones: ${p.active_connections_count} · Procesos: ${p.processes_count} · ` +
+        `[${timeStr}] ✓ Reporte (${payload.telemetry_type}) · RAM ${p.memory_used_pct}% · ` +
+        `Puertos: ${p.open_ports_count} · Conexiones: ${p.active_connections_count} · ` +
+        `Cámara: ${p.camera_active_now ? "EN USO" : "Libre"} · Mic: ${p.mic_active_now ? "EN USO" : "Libre"} · ` +
         `Alertas MITRE: ${out.detections?.length ?? 0}`,
       );
       if (out.pendingCommands?.length) {

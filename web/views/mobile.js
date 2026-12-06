@@ -256,6 +256,8 @@ export async function mobileView(ctx) {
       const ports = events.filter((e) => e.category === "listening_port");
       const flows = events.filter((e) => e.category === "network_flow");
       const pkgs = events.filter((e) => e.category === "package_audit" || e.category === "process_audit");
+      const sensors = events.filter((e) => e.category === "sensor_audit");
+      const riskyPkgs = events.filter((e) => e.category === "package_audit" && Array.isArray(e.dangerous_permissions) && e.dangerous_permissions.length > 0);
       const { score, label: scoreLabel, tone: scoreTone } = computePostureScore(p, n, detections);
       const online = isOnlineRecently(d.lastSeen);
 
@@ -308,6 +310,7 @@ export async function mobileView(ctx) {
       const tabBody = h("div", { class: "stack" });
       const tabsDef = [
         ["overview", "Resumen y Mapa IP"],
+        ["privacy", `Escudo Anti-Espionaje (${sensors.length + riskyPkgs.length})`],
         ["network", `Red y Puertos (${flows.length + ports.length})`],
         ["processes", `Procesos y Apps (${pkgs.length})`],
         ["history", `Movimientos y Órdenes (${d.telemetry?.length ?? 0})`],
@@ -386,6 +389,110 @@ export async function mobileView(ctx) {
                   h("h3", {}, `Desviaciones respecto al Baseline (${drift.length})`),
                   h("ul", {}, drift.map((dr) => h("li", {}, seal(dr.severity, SEV_TONE[dr.severity] ?? "warn"), " ", dr.detail))))
               : null);
+          return;
+        }
+
+        if (activeSubTab === "privacy") {
+          const bp = p.browser_permissions ?? {};
+          const activeCamApps = sensors.filter((s) => s.sensor === "webcam" && s.active_now).map((s) => s.app);
+          const activeMicApps = sensors.filter((s) => s.sensor === "microphone" && s.active_now).map((s) => s.app);
+
+          const openRevokePermDialog = async (defaultPkg = "", defaultPerm = "CAMERA") => {
+            const v = await formDialog({
+              title: "Revocar permiso sensible en Android",
+              intro: "Envía la orden pm revoke al agente Android privilegiado para quitarle acceso al sensor o registro.",
+              submit: "Revocar permiso",
+              fields: [
+                { name: "package_name", label: "Paquete Android", required: true, value: defaultPkg, placeholder: "com.ejemplo.sospechoso" },
+                {
+                  name: "permission",
+                  label: "Permiso a revocar",
+                  type: "select",
+                  value: defaultPerm,
+                  options: [
+                    ["CAMERA", "CAMERA (Cámara)"],
+                    ["RECORD_AUDIO", "RECORD_AUDIO (Micrófono)"],
+                    ["READ_SMS", "READ_SMS (Lectura de SMS)"],
+                    ["RECEIVE_SMS", "RECEIVE_SMS (Recepción de SMS)"],
+                    ["READ_CALL_LOG", "READ_CALL_LOG (Registro de llamadas)"],
+                    ["ACCESS_FINE_LOCATION", "ACCESS_FINE_LOCATION (Ubicación GPS)"],
+                  ],
+                },
+              ],
+            });
+            if (v) sendCmd("revoke_permission", v);
+          };
+
+          tabBody.replaceChildren(
+            h("div", { class: "mtd-kpis" },
+              h("div", { class: "mtd-kpi" },
+                h("span", { class: "k-label" }, "Estado de Cámara"),
+                h("strong", { class: "k-val" }, p.camera_active_now ? "EN USO AHORA" : (bp.camera ? `Permiso: ${bp.camera}` : "Libre / Inactiva")),
+                h("span", { class: "k-sub" }, activeCamApps.length ? `Abierta por: ${activeCamApps.join(", ")}` : "Sin captura activa detectada")),
+              h("div", { class: "mtd-kpi" },
+                h("span", { class: "k-label" }, "Estado de Micrófono"),
+                h("strong", { class: "k-val" }, p.mic_active_now ? "EN USO AHORA" : (bp.microphone ? `Permiso: ${bp.microphone}` : "Libre / Inactivo")),
+                h("span", { class: "k-sub" }, activeMicApps.length ? `Abierto por: ${activeMicApps.join(", ")}` : "Sin captura de audio activa")),
+              h("div", { class: "mtd-kpi" },
+                h("span", { class: "k-label" }, "Apps con Permisos Críticos"),
+                h("strong", { class: "k-val" }, String(riskyPkgs.length)),
+                h("span", { class: "k-sub" }, "Cámara, Mic, SMS, Llamadas o Accesibilidad")),
+              h("div", { class: "mtd-kpi" },
+                h("span", { class: "k-label" }, "Modo de Auditoría"),
+                h("strong", { class: "k-val" }, "Defensivo Puro"),
+                h("span", { class: "k-sub" }, "Detecta intrusos sin leer chats ni encender cámara"))),
+
+            Object.keys(bp).length
+              ? h("div", { class: "stack-xs" },
+                  h("strong", {}, "Permisos pasivos consultados en el navegador"),
+                  h("div", { class: "mtd-chip-list" }, Object.entries(bp).map(([k, val]) =>
+                    h("span", { class: "mtd-chip" }, h("strong", {}, k), " ", seal(String(val), val === "granted" ? "warn" : "ok")))))
+              : null,
+
+            h("div", { class: "stack-sm" },
+              h("h3", {}, `Registro forense de acceso a Cámara y Micrófono (${sensors.length})`),
+              sensors.length
+                ? h("div", { class: "table-wrap" }, h("table", {},
+                    h("thead", {}, h("tr", {}, ["Sensor", "Aplicación / Ejecutable", "Estado Actual", "Último Uso Registrado", "Ruta / Detalle"].map((t) => h("th", {}, t)))),
+                    h("tbody", {}, sensors.map((s) => h("tr", {},
+                      h("td", {}, s.sensor === "webcam" ? seal("Cámara", s.active_now ? "bad" : "mute") : seal("Micrófono", s.active_now ? "bad" : "mute")),
+                      h("td", {}, h("strong", {}, s.app || "—")),
+                      h("td", {}, s.active_now ? seal("ACTIVO AHORA", "bad") : seal("Inactivo", "ok")),
+                      h("td", {}, s.last_used_utc ? fmtDate(s.last_used_utc) : "—"),
+                      h("td", { class: "mono muted" }, s.app_path || s.consent || "App del sistema"))))))
+                : h("p", { class: "muted" }, d.profile === "web_triage"
+                    ? "El navegador web no expone el historial global de cámara de otras apps. Ejecuta el Agente CLI (--watch) en PC o Android para ver qué ejecutables accedieron a cámara y micrófono."
+                    : "Ningún ejecutable registra accesos recientes a cámara o micrófono en ConsentStore.")),
+
+            h("div", { class: "stack-sm" },
+              h("div", { class: "row" },
+                h("h3", { class: "grow" }, `Auditoría Anti-Stalkerware de permisos sensibles (${riskyPkgs.length})`),
+                canOps && d.profile !== "web_triage"
+                  ? h("button", { type: "button", class: "btn small", onclick: () => openRevokePermDialog() }, "Revocar permiso Android")
+                  : null),
+              riskyPkgs.length
+                ? h("div", { class: "table-wrap" }, h("table", {},
+                    h("thead", {}, h("tr", {}, ["Paquete / APK", "Origen de Instalación", "Permisos de Espionaje Detectados", "Contención"].map((t) => h("th", {}, t)))),
+                    h("tbody", {}, riskyPkgs.map((pk) => {
+                      const perms = pk.dangerous_permissions || [];
+                      const sideload = pk.installer === "unknown_sideload";
+                      return h("tr", {},
+                        h("td", {}, h("strong", {}, pk.package_name || "—")),
+                        h("td", {}, seal(sideload ? "Sideload / Fuera de tienda" : String(pk.installer || "Instalada"), sideload ? "bad" : "mute")),
+                        h("td", { class: "mono" }, perms.join(", ")),
+                        h("td", {}, canOps && d.profile !== "web_triage"
+                          ? h("div", { class: "row" },
+                              h("button", { type: "button", class: "btn small", onclick: () => openRevokePermDialog(pk.package_name, perms[0] || "CAMERA") }, "Quitar permiso"),
+                              h("button", { type: "button", class: "btn small danger", onclick: () => sendCmd("disable_package", { package_name: pk.package_name }) }, "Aislar app"))
+                          : "Desinstalar manualmente si no se reconoce"));
+                    }))))
+                : h("p", { class: "muted" }, "No se detectaron aplicaciones o APKs con combinación de permisos de espionaje en este corte.")),
+
+            h("div", { class: "wizard-note" },
+              h("strong", {}, "Protocolo rápido de contención ante sospecha de espionaje: "),
+              "1) En Android revisa Ajustes → Seguridad y privacidad → Administrador de permisos (Cámara, Micrófono, SMS, Registro de llamadas) y desactiva cualquier app en Ajustes → Accesibilidad que no reconozcas. ",
+              "2) Revisa WhatsApp / Telegram → Dispositivos vinculados y cierra sesiones desconocidas. ",
+              "3) En Windows ve a Configuración → Privacidad y seguridad → Cámara / Micrófono para cortar el acceso a ejecutables sospechosos."));
           return;
         }
 
@@ -554,7 +661,9 @@ export async function mobileView(ctx) {
             h("div", { class: "row" },
               seal(scoreLabel, scoreTone),
               seal(PROFILE_LABEL[d.profile] ?? d.profile, "mute"),
-              d.killSwitch ? seal("Kill switch activo", "bad") : online ? seal("En línea (vivo)", "ok") : seal("Activo", "ok")),
+              d.killSwitch ? seal("Kill switch activo", "bad") : online ? seal("En línea (vivo)", "ok") : seal("Activo", "ok"),
+              p.camera_active_now === true ? seal("¡Cámara en uso!", "bad") : (p.camera_active_now === false ? seal("Cámara libre", "ok") : null),
+              p.mic_active_now === true ? seal("¡Micrófono en uso!", "bad") : (p.mic_active_now === false ? seal("Mic libre", "ok") : null)),
             h("p", { class: "muted" }, `${p.os_version || "SO"} · ${p.model || d.id} · Última señal: ${d.lastSeen ? fmtDate(d.lastSeen) : "—"}`)),
           h("div", { class: "row" },
             h("button", { type: "button", class: "btn small", onclick: () => loadDetail(d.id) }, "Refrescar"),

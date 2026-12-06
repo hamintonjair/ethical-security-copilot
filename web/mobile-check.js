@@ -64,16 +64,44 @@ function getWebGlRenderer() {
   } catch { return ""; }
 }
 
+async function queryBrowserPermissionsPassive() {
+  const out = {};
+  if (!navigator.permissions?.query) return out;
+  for (const name of ["camera", "microphone", "geolocation", "notifications"]) {
+    try {
+      const st = await navigator.permissions.query({ name });
+      if (st?.state) out[name] = st.state;
+    } catch {}
+  }
+  return out;
+}
+
 async function analyzeApkLocally(file) {
   const buf = await file.arrayBuffer();
   const digest = await crypto.subtle.digest("SHA-256", buf);
   const sha = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
   const bytes = new Uint8Array(buf);
   const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-  const textSample = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.length, 512_000)));
+  const textSample = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.length, 768_000)));
   const perms = [];
-  for (const p of ["BIND_ACCESSIBILITY_SERVICE", "BIND_NOTIFICATION_LISTENER_SERVICE", "SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES", "RECEIVE_SMS"]) {
-    if (textSample.includes(p)) perms.push(p);
+  const STALKERWARE_PERMS = [
+    "CAMERA",
+    "RECORD_AUDIO",
+    "READ_SMS",
+    "RECEIVE_SMS",
+    "SEND_SMS",
+    "READ_CALL_LOG",
+    "PROCESS_OUTGOING_CALLS",
+    "READ_CONTACTS",
+    "ACCESS_FINE_LOCATION",
+    "BIND_ACCESSIBILITY_SERVICE",
+    "BIND_NOTIFICATION_LISTENER_SERVICE",
+    "BIND_DEVICE_ADMIN",
+    "SYSTEM_ALERT_WINDOW",
+    "REQUEST_INSTALL_PACKAGES",
+  ];
+  for (const p of STALKERWARE_PERMS) {
+    if (textSample.includes(`android.permission.${p}`) || (p.startsWith("BIND_") && textSample.includes(p))) perms.push(p);
   }
   return { fileName: file.name, sizeBytes: file.size, sha256: sha, isZip, dangerousPermissions: perms };
 }
@@ -159,8 +187,9 @@ function render() {
       const emulator = /swiftshader|llvmpipe|emulator|genymotion/i.test(webgl);
       addStep(`✓ Integridad gráfica (WebGL): ${emulator ? "Posible emulador detectado" : "Hardware físico normal"}.`);
 
-      const [webrtc, rttMs] = await Promise.all([detectWebRtcLeak(), measureHttpsRtt()]);
+      const [webrtc, rttMs, browserPerms] = await Promise.all([detectWebRtcLeak(), measureHttpsRtt(), queryBrowserPermissionsPassive()]);
       addStep(`✓ Sonda de red WebRTC y latencia TLS: ${webrtc.leak ? `${webrtc.candidates.length} IP(s) visibles` : "sin exposición"}${rttMs ? ` · RTT HTTPS ${rttMs} ms` : ""}.`);
+      addStep(`✓ Auditoría pasiva de permisos de sensores (sin encender cámara/mic): Cámara=${browserPerms.camera || "protegida"}, Micrófono=${browserPerms.microphone || "protegido"}.`);
 
       let geo = undefined;
       if (geoCb.checked && navigator.geolocation) {
@@ -201,6 +230,7 @@ function render() {
         language,
         connection_type: connType,
         rtt_ms: rttMs,
+        browser_permissions: Object.keys(browserPerms).length ? browserPerms : undefined,
       };
 
       const res = await fetch("/api/mobile/triage", {
@@ -254,6 +284,7 @@ function render() {
         h("div", { class: "stack" }, h("strong", {}, "Comprobaciones realizadas"), progressList),
         h("dl", { class: "facts" },
           h("dt", {}, "SO / Modelo"), h("dd", {}, `${posture.os_version} · ${posture.model}${posture.architecture ? ` (${posture.architecture})` : ""}`),
+          h("dt", {}, "Permisos de Cámara / Mic"), h("dd", {}, `Cámara: ${browserPerms.camera || "bloqueada/prompt"} · Micrófono: ${browserPerms.microphone || "bloqueado/prompt"}`),
           h("dt", {}, "Pantalla / Zona horaria"), h("dd", {}, `${screenRes || "—"} · ${timezone || "—"} (${language || "—"})`),
           h("dt", {}, "Exposición WebRTC"), h("dd", {},
             webrtc.leak ? seal(`${webrtc.candidates.length} IP(s) visibles`, "warn") : seal("Sin exposición", "ok"),

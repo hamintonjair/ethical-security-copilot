@@ -737,15 +737,18 @@ test("defensa móvil (MTD): enrolamiento, ingesta HMAC, baseline/drift, reglas M
   const nextIngest = await (await sendTelemetry({
     device_id: dev.device_id,
     telemetry_source: "agent_root",
-    posture: { cpu_cores: 8, memory_gb: 16, memory_used_pct: 52, firewall_enabled: false, open_ports_count: 1, active_connections_count: 1 },
+    posture: { cpu_cores: 8, memory_gb: 16, memory_used_pct: 52, firewall_enabled: false, camera_active_now: true, mic_active_now: false, open_ports_count: 1, active_connections_count: 1 },
     events: [
+      { category: "sensor_audit", sensor: "webcam", app: "suspect-cam.exe", app_path: "C:\\Users\\Public\\suspect-cam.exe", active_now: true, last_used_utc: new Date().toISOString() },
+      { category: "package_audit", package_name: "com.stalker.spy", installer: "unknown_sideload", dangerous_permissions: ["CAMERA", "RECORD_AUDIO", "READ_SMS", "READ_CALL_LOG"] },
       { category: "listening_port", protocol: "tcp", bind_ip: "0.0.0.0", port: 3389, process: "svchost.exe", pid: 1020 },
       { category: "network_flow", protocol: "tcp", src_ip: "192.168.1.10", src_port: 51234, dst_ip: "1.1.1.1", dst_port: 443, state: "ESTABLISHED", process: "node.exe" },
     ],
   })).json();
   assert.equal(nextIngest.pendingCommands.length, 1);
   assert.equal(nextIngest.pendingCommands[0].command, "audit_now");
-  assert.ok(nextIngest.detections.some((x: any) => x.technique === "T1021"));
+  const nextTechs = new Set(nextIngest.detections.map((x: any) => x.technique));
+  assert.ok(nextTechs.has("T1021") && nextTechs.has("T1125") && nextTechs.has("T1636"), JSON.stringify(nextIngest.detections));
 
   const cmdId = nextIngest.pendingCommands[0].id;
   const ackBody = JSON.stringify({ device_id: dev.device_id, command_id: cmdId, status: "done", result: { message: "Auditoría completada" } });
