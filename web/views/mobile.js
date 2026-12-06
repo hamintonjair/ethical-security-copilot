@@ -89,11 +89,21 @@ export async function mobileView(ctx) {
           canOps ? h("button", { type: "button", class: `btn small ${d.killSwitch ? "" : "danger"}`, onclick: toggleKill }, d.killSwitch ? "Reactivar dispositivo" : "Kill switch") : null),
         h("dl", { class: "facts" },
           h("dt", {}, "ID"), h("dd", { class: "mono" }, d.id),
-          h("dt", {}, "SO / Modelo"), h("dd", {}, `${d.posture?.os_version || "—"} · ${d.posture?.model || "—"}`),
+          h("dt", {}, "SO / Modelo"), h("dd", {}, `${d.posture?.os_version || "—"} · ${d.posture?.model || "—"}${d.posture?.architecture ? ` (${d.posture.architecture})` : ""}`),
           h("dt", {}, "SELinux / TEE"), h("dd", {}, `${d.posture?.selinux_status || "—"} · Hardware Keystore/TEE: ${d.posture?.hardware_backed_keystore === true ? "Sí" : d.posture?.hardware_backed_keystore === false ? "No" : "—"}`),
-          h("dt", {}, "CA de usuario / WebRTC"), h("dd", {}, `CAs: ${d.posture?.user_ca_certs_count ?? 0} · Fuga WebRTC: ${d.network?.webrtc_leak_detected ? "SÍ" : "No"}`),
+          h("dt", {}, "WebGL / Emulador"), h("dd", {}, `${d.posture?.webgl_renderer || "—"} · ${d.posture?.emulator_suspected ? "Posible emulador" : "Hardware físico"}`),
+          h("dt", {}, "CA de usuario / WebRTC"), h("dd", {}, `CAs: ${d.posture?.user_ca_certs_count ?? 0} · WebRTC: ${d.network?.webrtc_leak_detected ? `IPs visibles (${(d.network?.webrtc_candidates ?? []).join(", ")})` : "Sin exposición"}`),
           h("dt", {}, "IP pública"), h("dd", { class: "mono" }, d.network?.public_ip || "—"),
+          d.network?.authorized_geo ? [h("dt", {}, "Ubicación autorizada"), h("dd", {}, `${Number(d.network.authorized_geo.lat).toFixed(4)}, ${Number(d.network.authorized_geo.lon).toFixed(4)} (±${d.network.authorized_geo.accuracy_m ?? "?"}m)`)] : null,
           h("dt", {}, "Última señal"), h("dd", {}, d.lastSeen ? fmtDate(d.lastSeen) : "—")),
+        latest?.payload?.events?.length
+          ? h("div", { class: "stack" },
+              h("h3", {}, `Eventos / APKs analizados (${latest.payload.events.length})`),
+              h("ul", {}, latest.payload.events.map((ev) => h("li", {},
+                h("strong", {}, ev.package_name || ev.category),
+                ev.apk_sha256 ? ` · SHA-256: ${String(ev.apk_sha256).slice(0, 16)}…` : "",
+                Array.isArray(ev.dangerous_permissions) && ev.dangerous_permissions.length ? ` · Permisos: ${ev.dangerous_permissions.join(", ")}` : ""))))
+          : null,
         detections.length
           ? h("div", { class: "stack" },
               h("h3", {}, `Reglas MITRE ATT&CK / Postura activadas (${detections.length})`),

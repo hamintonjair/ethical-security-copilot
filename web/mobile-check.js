@@ -45,6 +45,21 @@ async function analyzeApkLocally(file) {
   return { fileName: file.name, sizeBytes: file.size, sha256: sha, isZip, dangerousPermissions: perms };
 }
 
+function computeClientScore({ tee, emulator, webrtcLeak, detections }) {
+  let score = 100;
+  if (tee === false) score -= 20;
+  if (emulator) score -= 25;
+  if (webrtcLeak) score -= 10;
+  for (const d of detections ?? []) {
+    if (d.severity === "critical") score -= 35;
+    else if (d.severity === "high") score -= 20;
+  }
+  score = Math.max(0, Math.min(100, score));
+  const label = score >= 85 ? "Postura Sólida" : score >= 60 ? "Postura Aceptable" : "Riesgo Elevado";
+  const tone = score >= 85 ? "ok" : score >= 60 ? "warn" : "bad";
+  return { score, label, tone };
+}
+
 function render() {
   if (!token) {
     root.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body stack" },
@@ -80,18 +95,36 @@ function render() {
     e.preventDefault();
     if (!consent.checked) return;
     btn.disabled = true;
-    out.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body" }, h("p", { class: "muted" }, "Recolectando metadatos técnicos de postura y red…"))));
+
+    const progressList = h("ul", { class: "stack", style: "gap:6px;padding-left:18px;font-size:14px" });
+    const addStep = (txt) => progressList.append(h("li", {}, txt));
+    out.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body stack" },
+      h("h2", {}, "Verificando postura de seguridad…"),
+      progressList)));
+    out.scrollIntoView({ behavior: "smooth", block: "start" });
+
     try {
+      addStep("✓ Privacidad Zero-Content activa (0 mensajes, 0 fotos, 0 llamadas leídas).");
+
       let hints = {};
       if (navigator.userAgentData?.getHighEntropyValues) {
         try { hints = await navigator.userAgentData.getHighEntropyValues(["platformVersion", "model", "architecture", "fullVersionList"]); } catch {}
       }
+      addStep(`✓ Sistema y modelo detectados: ${hints.platformVersion || navigator.platform || "—"} · ${hints.model || "Navegador móvil"}.`);
+
       let tee = undefined;
       if (window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) {
         try { tee = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch {}
       }
+      addStep(`✓ Bloqueo biométrico / Hardware TEE: ${tee === true ? "Verificado y activo" : tee === false ? "No detectado" : "No disponible en este navegador"}.`);
+
       const webgl = getWebGlRenderer();
+      const emulator = /swiftshader|llvmpipe|emulator|genymotion/i.test(webgl);
+      addStep(`✓ Integridad gráfica (WebGL): ${emulator ? "Posible emulador detectado" : "Hardware físico normal"}.`);
+
       const webrtc = await detectWebRtcLeak();
+      addStep(`✓ Sonda de red WebRTC completada (${webrtc.leak ? `${webrtc.candidates.length} IP(s) visibles` : "sin exposición"}).`);
+
       let geo = undefined;
       if (geoCb.checked && navigator.geolocation) {
         geo = await new Promise((resolve) => {
@@ -101,6 +134,7 @@ function render() {
             { timeout: 5000 },
           );
         });
+        addStep(geo ? `✓ Ubicación autorizada registrada (±${geo.accuracy_m}m).` : "• Ubicación no compartida o denegada por el usuario.");
       }
 
       const events = [];
@@ -113,6 +147,7 @@ function render() {
           installer: "unknown_sideload",
           dangerous_permissions: apkMeta.dangerousPermissions,
         });
+        addStep(`✓ APK analizado localmente en memoria: ${apkMeta.fileName}.`);
       }
 
       const posture = {
@@ -121,54 +156,71 @@ function render() {
         architecture: hints.architecture || "",
         hardware_backed_keystore: tee,
         webgl_renderer: webgl.slice(0, 200),
-        emulator_suspected: /swiftshader|llvmpipe|emulator|genymotion/i.test(webgl),
-      };
-
-      const body = {
-        token,
-        label: labelIn.value.trim() || undefined,
-        posture,
-        network_context: {
-          webrtc_leak_detected: webrtc.leak,
-          webrtc_candidates: webrtc.candidates,
-          authorized_geo: geo,
-        },
-        events,
+        emulator_suspected: emulator,
       };
 
       const res = await fetch("/api/mobile/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          token,
+          label: labelIn.value.trim() || undefined,
+          posture,
+          network_context: {
+            webrtc_leak_detected: webrtc.leak,
+            webrtc_candidates: webrtc.candidates,
+            authorized_geo: geo,
+          },
+          events,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Error al enviar el triaje.");
 
+      const assessment = computeClientScore({ tee, emulator, webrtcLeak: webrtc.leak, detections: data.detections });
+      const recommendations = [
+        tee === false ? "Activa bloqueo con huella, rostro o PIN en los ajustes de seguridad del teléfono." : null,
+        webrtc.leak ? "WebRTC expuso tu IP de conexión. Si navegas sin VPN es normal (es la IP de tu operador); si usas VPN, activa protección contra fugas WebRTC." : null,
+        apkMeta?.dangerousPermissions?.length ? `El APK ${apkMeta.fileName} solicita permisos de alto riesgo (${apkMeta.dangerousPermissions.join(", ")}). No lo instales si proviene de WhatsApp/SMS o enlaces externos.` : null,
+        "Recomendación general: mantén desactivada la instalación de apps de orígenes desconocidos y configura DNS Privado (p. ej. dns.quad9.net) en Ajustes → Red.",
+      ].filter(Boolean);
+
       const summaryText = [
         `Triaje Móvil · ${data.organization} (${data.deviceId})`,
-        `SO/Modelo: ${posture.os_version} · ${posture.model}`,
+        `Puntaje: ${assessment.score}/100 (${assessment.label})`,
+        `SO/Modelo: ${posture.os_version} · ${posture.model} (${posture.architecture || "—"})`,
         `TEE/Biometría: ${tee === true ? "Sí" : tee === false ? "No" : "No disponible"}`,
-        `Fuga WebRTC: ${webrtc.leak ? `Sí (${webrtc.candidates.join(", ")})` : "No"}`,
+        `WebRTC: ${webrtc.leak ? `IPs visibles (${webrtc.candidates.join(", ")})` : "Sin exposición"}`,
+        apkMeta ? `APK: ${apkMeta.fileName} · SHA-256: ${apkMeta.sha256}` : null,
         `Alertas: ${(data.detections ?? []).length ? data.detections.map((d) => `${d.technique} ${d.rule}`).join("; ") : "Ninguna"}`,
-      ].join("\n");
+      ].filter(Boolean).join("\n");
 
       out.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body stack" },
-        h("div", { class: "row" }, h("h2", { class: "grow" }, "Verificación completada"), seal("Enviado", "ok")),
-        h("p", { class: "muted" }, `Dispositivo ${data.deviceId} registrado para ${data.organization}.`),
+        h("div", { class: "row" },
+          h("h2", { class: "grow" }, `Resultado: ${assessment.score}/100`),
+          seal(assessment.label, assessment.tone)),
+        h("p", { class: "muted" }, `Verificación enviada al equipo de seguridad de ${data.organization} (ID: ${data.deviceId}). Solo se compartieron metadatos técnicos.`),
+        h("div", { class: "stack" },
+          h("strong", {}, "Comprobaciones realizadas"),
+          progressList),
         h("dl", { class: "facts" },
-          h("dt", {}, "SO / Modelo"), h("dd", {}, `${posture.os_version} · ${posture.model}`),
+          h("dt", {}, "SO / Modelo"), h("dd", {}, `${posture.os_version} · ${posture.model}${posture.architecture ? ` (${posture.architecture})` : ""}`),
           h("dt", {}, "Bloqueo TEE / Biometría"), h("dd", {}, tee === true ? seal("Activo", "ok") : tee === false ? seal("No detectado", "warn") : "—"),
-          h("dt", {}, "Fuga WebRTC"), h("dd", {}, webrtc.leak ? seal(`Detectada (${webrtc.candidates.join(", ")})`, "warn") : seal("Sin fuga", "ok")),
-          h("dt", {}, "Emulador"), h("dd", {}, posture.emulator_suspected ? seal("Posible emulador", "warn") : seal("Hardware real", "ok")),
-          geo ? [h("dt", {}, "Ubicación autorizada"), h("dd", {}, `${geo.lat.toFixed(4)}, ${geo.lon.toFixed(4)} (±${geo.accuracy_m}m)`)] : null),
+          h("dt", {}, "Integridad Hardware"), h("dd", {}, emulator ? seal("Posible emulador", "warn") : seal("Dispositivo físico", "ok")),
+          h("dt", {}, "Exposición WebRTC"), h("dd", {}, webrtc.leak ? seal(`IPs: ${webrtc.candidates.join(", ")}`, "warn") : seal("Sin exposición", "ok")),
+          geo ? [h("dt", {}, "Ubicación autorizada"), h("dd", {}, `${geo.lat.toFixed(4)}, ${geo.lon.toFixed(4)} (±${geo.accuracy_m}m)`)] : null,
+          apkMeta ? [h("dt", {}, "APK analizado"), h("dd", { class: "mono" }, `${apkMeta.fileName} · SHA-256 ${apkMeta.sha256.slice(0, 16)}…`)] : null),
         data.detections?.length
           ? h("div", { class: "stack" },
-              h("strong", {}, `Alertas detectadas (${data.detections.length}):`),
+              h("strong", {}, `Alertas técnicas detectadas (${data.detections.length}):`),
               ...data.detections.map((d) => h("div", { class: "finding" },
-                h("div", { class: "row" }, h("strong", { class: "grow" }, d.rule), seal(d.technique, "mute"), seal(d.severity, "bad")),
+                h("div", { class: "row" }, h("strong", { class: "grow" }, d.rule), seal(d.technique, "mute"), seal(d.severity, d.severity === "critical" || d.severity === "high" ? "bad" : "warn")),
                 h("p", { class: "muted" }, d.detail))))
           : h("p", {}, seal("Sin anomalías críticas detectadas", "ok")),
-        h("div", {}, h("button", { type: "button", class: "btn small", onclick: () => copyText(summaryText, "Resumen copiado.") }, "Copiar resumen")))));
+        h("div", { class: "stack" },
+          h("strong", {}, "Qué hacer / Recomendaciones:"),
+          h("ul", {}, recommendations.map((r) => h("li", {}, r)))),
+        h("div", {}, h("button", { type: "button", class: "btn small", onclick: () => copyText(summaryText, "Resumen copiado.") }, "Copiar resumen completo")))));
       out.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (ex) {
       out.replaceChildren(h("div", { class: "panel" }, h("div", { class: "body" }, h("p", { class: "err" }, ex.message))));
