@@ -2,6 +2,29 @@ import { h, panel, seal, copyText } from "./lib.js";
 
 const root = document.getElementById("triage-root");
 const token = new URLSearchParams(location.search).get("token") ?? "";
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svg(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v != null && v !== false) el.setAttribute(k, String(v));
+  }
+  for (const c of kids) {
+    if (c != null && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function renderScoreRing(score, tone) {
+  const r = 36;
+  const circ = 2 * Math.PI * r;
+  const dash = Math.max(0, Math.min(circ, (score / 100) * circ));
+  return svg("svg", { viewBox: "0 0 92 92", class: "score-ring", "aria-label": `Puntaje ${score} de 100` },
+    svg("circle", { cx: 46, cy: 46, r, class: "ring-track" }),
+    svg("circle", { cx: 46, cy: 46, r, class: `ring-fill ${tone}`, "stroke-dasharray": `${dash.toFixed(1)} ${circ.toFixed(1)}` }),
+    svg("text", { x: 46, y: 49, class: "ring-num" }, String(score)),
+    svg("text", { x: 46, y: 63, class: "ring-sub" }, "/ 100"));
+}
 
 async function detectWebRtcLeak() {
   if (typeof RTCPeerConnection === "undefined") return { leak: false, candidates: [] };
@@ -19,6 +42,16 @@ async function detectWebRtcLeak() {
     pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => { if (!done) { done = true; resolve({ leak: false, candidates: [] }); } });
     setTimeout(() => { if (!done) { done = true; try { pc.close(); } catch {} resolve({ leak: ips.size > 0, candidates: [...ips] }); } }, 2200);
   });
+}
+
+async function measureHttpsRtt() {
+  try {
+    const t0 = performance.now();
+    await fetch("/readyz", { cache: "no-store" });
+    return Math.max(1, Math.round(performance.now() - t0));
+  } catch {
+    return undefined;
+  }
 }
 
 function getWebGlRenderer() {
@@ -47,12 +80,12 @@ async function analyzeApkLocally(file) {
 
 function computeClientScore({ tee, emulator, webrtcLeak, detections }) {
   let score = 100;
-  if (tee === false) score -= 20;
+  if (tee === false) score -= 18;
   if (emulator) score -= 25;
-  if (webrtcLeak) score -= 10;
+  if (webrtcLeak) score -= 8;
   for (const d of detections ?? []) {
-    if (d.severity === "critical") score -= 35;
-    else if (d.severity === "high") score -= 20;
+    if (d.severity === "critical") score -= 30;
+    else if (d.severity === "high") score -= 18;
   }
   score = Math.max(0, Math.min(100, score));
   const label = score >= 85 ? "Postura Sólida" : score >= 60 ? "Postura Aceptable" : "Riesgo Elevado";
@@ -107,7 +140,14 @@ function render() {
       if (navigator.userAgentData?.getHighEntropyValues) {
         try { hints = await navigator.userAgentData.getHighEntropyValues(["platformVersion", "model", "architecture", "fullVersionList"]); } catch {}
       }
-      addStep(`✓ Sistema y modelo detectados: ${hints.platformVersion || navigator.platform || "—"} · ${hints.model || "Navegador móvil"}.`);
+      const cpuCores = typeof navigator.hardwareConcurrency === "number" ? navigator.hardwareConcurrency : undefined;
+      const memoryGb = typeof navigator.deviceMemory === "number" ? navigator.deviceMemory : undefined;
+      const screenRes = window.screen ? `${window.screen.width}x${window.screen.height} (@${Math.round((window.devicePixelRatio || 1) * 10) / 10}x)` : undefined;
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+      const language = navigator.language || undefined;
+      const connType = navigator.connection?.effectiveType ? String(navigator.connection.effectiveType).toUpperCase() : undefined;
+
+      addStep(`✓ Hardware y sistema: ${hints.platformVersion || navigator.platform || "—"} · ${hints.model || "Dispositivo web"}${cpuCores ? ` · ${cpuCores} núcleos` : ""}${memoryGb ? ` · ~${memoryGb} GB RAM` : ""}.`);
 
       let tee = undefined;
       if (window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) {
@@ -119,8 +159,8 @@ function render() {
       const emulator = /swiftshader|llvmpipe|emulator|genymotion/i.test(webgl);
       addStep(`✓ Integridad gráfica (WebGL): ${emulator ? "Posible emulador detectado" : "Hardware físico normal"}.`);
 
-      const webrtc = await detectWebRtcLeak();
-      addStep(`✓ Sonda de red WebRTC completada (${webrtc.leak ? `${webrtc.candidates.length} IP(s) visibles` : "sin exposición"}).`);
+      const [webrtc, rttMs] = await Promise.all([detectWebRtcLeak(), measureHttpsRtt()]);
+      addStep(`✓ Sonda de red WebRTC y latencia TLS: ${webrtc.leak ? `${webrtc.candidates.length} IP(s) visibles` : "sin exposición"}${rttMs ? ` · RTT HTTPS ${rttMs} ms` : ""}.`);
 
       let geo = undefined;
       if (geoCb.checked && navigator.geolocation) {
@@ -154,6 +194,13 @@ function render() {
         hardware_backed_keystore: tee,
         webgl_renderer: webgl.slice(0, 200),
         emulator_suspected: emulator,
+        cpu_cores: cpuCores,
+        memory_gb: memoryGb,
+        screen_res: screenRes,
+        timezone,
+        language,
+        connection_type: connType,
+        rtt_ms: rttMs,
       };
 
       const res = await fetch("/api/mobile/triage", {
@@ -176,7 +223,7 @@ function render() {
 
       const assessment = computeClientScore({ tee, emulator, webrtcLeak: webrtc.leak, detections: data.detections });
       const recommendations = [
-        tee === false ? "Activa bloqueo con huella, rostro o PIN en los ajustes de seguridad del teléfono." : null,
+        tee === false ? "Activa bloqueo con huella, rostro o PIN en los ajustes de seguridad del equipo." : null,
         webrtc.leak ? "WebRTC expuso tu IP de conexión. Si navegas sin VPN es normal (es la IP de tu operador); si usas VPN, activa protección contra fugas WebRTC." : null,
         apkMeta?.dangerousPermissions?.length ? `El APK ${apkMeta.fileName} solicita permisos de alto riesgo (${apkMeta.dangerousPermissions.join(", ")}). No lo instales si proviene de WhatsApp/SMS o enlaces externos.` : null,
         "Mantén desactivada la instalación de apps de orígenes desconocidos y configura DNS Privado (p. ej. dns.quad9.net) en Ajustes → Red.",
@@ -186,6 +233,7 @@ function render() {
         `Triaje Móvil · ${data.organization} (${data.deviceId})`,
         `Puntaje: ${assessment.score}/100 (${assessment.label})`,
         `SO/Modelo: ${posture.os_version} · ${posture.model} (${posture.architecture || "—"})`,
+        `Hardware: ${cpuCores ? `${cpuCores} núcleos` : "—"} · ${memoryGb ? `~${memoryGb} GB RAM` : "—"} · ${screenRes || "—"}`,
         `TEE/Biometría: ${tee === true ? "Sí" : tee === false ? "No" : "No disponible"}`,
         `WebRTC: ${webrtc.leak ? `IPs visibles (${webrtc.candidates.join(", ")})` : "Sin exposición"}`,
         data.ipIntel ? `Red: ${data.ipIntel.ip} · ${data.ipIntel.isp || "—"} (${[data.ipIntel.city, data.ipIntel.country].filter(Boolean).join(", ")})` : null,
@@ -193,14 +241,20 @@ function render() {
         `Alertas: ${(data.detections ?? []).length ? data.detections.map((d) => `${d.technique} ${d.rule}`).join("; ") : "Ninguna"}`,
       ].filter(Boolean).join("\n");
 
-      out.replaceChildren(panel(`Resultado: ${assessment.score}/100`, h("div", { class: "body stack" },
-        h("div", { class: "row" }, seal(assessment.label, assessment.tone), seal("Enviado", "ok")),
-        h("p", { class: "muted" }, `Verificación recibida por el equipo de seguridad de ${data.organization}. Solo se compartieron metadatos técnicos.`),
+      out.replaceChildren(panel(`Diagnóstico completado · ${assessment.score}/100`, h("div", { class: "body stack" },
+        h("div", { class: "score-hero" },
+          renderScoreRing(assessment.score, assessment.tone),
+          h("div", { class: "stack-xs" },
+            h("div", { class: "row" }, seal(assessment.label, assessment.tone), seal("Enviado a consola", "ok")),
+            h("p", { class: "muted" }, `Recibido por el equipo de seguridad de ${data.organization}. Solo se enviaron metadatos técnicos.`))),
+        h("div", { class: "mtd-kpis" },
+          h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Hardware"), h("strong", { class: "k-val" }, cpuCores ? `${cpuCores} núcleos` : "Físico"), h("span", { class: "k-sub" }, memoryGb ? `~${memoryGb} GB RAM` : (screenRes || "—"))),
+          h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Red / Latencia"), h("strong", { class: "k-val" }, connType || "HTTPS"), h("span", { class: "k-sub" }, rttMs ? `${rttMs} ms TLS` : (timezone || "—"))),
+          h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "TEE / Biometría"), h("strong", { class: "k-val" }, tee === true ? "Activo" : tee === false ? "Ausente" : "N/D"), h("span", { class: "k-sub" }, emulator ? "Emulador" : "GPU Física"))),
         h("div", { class: "stack" }, h("strong", {}, "Comprobaciones realizadas"), progressList),
         h("dl", { class: "facts" },
           h("dt", {}, "SO / Modelo"), h("dd", {}, `${posture.os_version} · ${posture.model}${posture.architecture ? ` (${posture.architecture})` : ""}`),
-          h("dt", {}, "Bloqueo TEE / Biometría"), h("dd", {}, tee === true ? seal("Activo", "ok") : tee === false ? seal("No detectado", "warn") : "—"),
-          h("dt", {}, "Integridad Hardware"), h("dd", {}, emulator ? seal("Posible emulador", "warn") : seal("Dispositivo físico", "ok")),
+          h("dt", {}, "Pantalla / Zona horaria"), h("dd", {}, `${screenRes || "—"} · ${timezone || "—"} (${language || "—"})`),
           h("dt", {}, "Exposición WebRTC"), h("dd", {},
             webrtc.leak ? seal(`${webrtc.candidates.length} IP(s) visibles`, "warn") : seal("Sin exposición", "ok"),
             webrtc.leak ? h("div", { class: "mono muted triage-sub" }, webrtc.candidates.join(", ")) : null),

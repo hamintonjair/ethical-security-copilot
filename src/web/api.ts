@@ -27,7 +27,7 @@ import { redact } from "../redact.js";
 import { markdownToPdf } from "../pdf.js";
 import { buildExecutiveSummary, buildExecutiveReportMarkdown } from "../executive_report.js";
 import { parseStrixOrSarif } from "../strix_import.js";
-import { MobileEnrollCreateIn, MobileCommandIn, createEnrollToken, listMobileDevices, getMobileDeviceDetail, queueMobileCommand, setMobileKillSwitch, deleteMobileDevice } from "../mobile_mtd.js";
+import { MobileEnrollCreateIn, MobileCommandIn, createEnrollToken, listMobileDevices, getMobileDeviceDetail, queueMobileCommand, setMobileKillSwitch, deleteMobileDevice, buildMobileDeviceReport } from "../mobile_mtd.js";
 import { Auth, WEB_ROLES, type Session, type WebRole } from "./auth.js";
 
 const COOKIE = "esc_session";
@@ -851,6 +851,18 @@ export function createApi(ctx: ApiCtx) {
     const d = await getMobileDeviceDetail(store, params[0]);
     if (!d || !canAccessOrg(s, d.organization)) throw new HttpError(404, "NOT_FOUND", "Dispositivo no encontrado.");
     return d;
+  });
+  route("GET", "/api/mobile/devices/:id/report", CAN.read, async ({ s, params, query, res }) => {
+    const d = await getMobileDeviceDetail(store, params[0]);
+    if (!d || !canAccessOrg(s, d.organization)) throw new HttpError(404, "NOT_FOUND", "Dispositivo no encontrado.");
+    const text = buildMobileDeviceReport(d);
+    if (query.get("format") === "pdf") {
+      const pdf = await markdownToPdf(`Defensa Móvil: ${d.label} (${d.organization})`, text, { subtitle: `Generado ${new Date().toLocaleString("es-CO")}` });
+      res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="dispositivo-${params[0].slice(0, 8)}.pdf"`, "Cache-Control": "no-store" });
+      res.end(pdf);
+      return null;
+    }
+    return { text, format: "markdown" };
   });
   route("POST", "/api/mobile/devices/:id/commands", CAN.openIncident, async ({ s, params, body }) => {
     const d = await getMobileDeviceDetail(store, params[0]);

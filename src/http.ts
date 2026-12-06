@@ -17,7 +17,7 @@ import { OAuth, OAuthError } from "./oauth.js";
 import { createApi } from "./web/api.js";
 import { securityHeaders, serveStatic } from "./web/static.js";
 import { SecurityEventIn } from "./schemas.js";
-import { DeviceEnrollIn, MobileTelemetryIn, enrollDevice, submitWebTriage, verifyAndIngestTelemetry } from "./mobile_mtd.js";
+import { DeviceEnrollIn, DeviceCommandAckIn, MobileTelemetryIn, enrollDevice, submitWebTriage, verifyAndIngestTelemetry, ackMobileCommand } from "./mobile_mtd.js";
 
 const HTTP_ROLES = ["agent", "analyst", "auditor"] as const;
 type HttpRole = (typeof HTTP_ROLES)[number];
@@ -104,6 +104,27 @@ export function createHttpApp(o: HttpOptions): http.Server {
         const clientIp = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0].trim();
         if (!checked.data.network_context.public_ip && clientIp) checked.data.network_context.public_ip = clientIp;
         const result = await verifyAndIngestTelemetry(o.store, {
+          bearerToken: bm[1],
+          timestamp: String(req.headers["x-timestamp"] ?? ""),
+          signature: String(req.headers["x-signature"] ?? ""),
+          rawBody,
+          payload: checked.data,
+        });
+        if (!result.ok) return send(res, result.status, { error: result.code, message: result.message });
+        return send(res, 200, result);
+      }
+      if (path === "/api/devices/commands/ack") {
+        if (req.method !== "POST") return send(res, 405, { error: "METHOD_NOT_ALLOWED" });
+        const chunks: Buffer[] = []; let size = 0;
+        for await (const c of req) { size += (c as Buffer).length; if (size > 64_000) return send(res, 413, { error: "BODY_TOO_LARGE" }); chunks.push(c as Buffer); }
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        let parsedJson: unknown;
+        try { parsedJson = JSON.parse(rawBody); } catch { return send(res, 400, { error: "INVALID_JSON" }); }
+        const checked = DeviceCommandAckIn.safeParse(parsedJson);
+        if (!checked.success) return send(res, 400, { error: "VALIDATION", issues: checked.error.issues.slice(0, 10) });
+        const bm = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""));
+        if (!bm) return send(res, 401, { error: "UNAUTHORIZED" });
+        const result = await ackMobileCommand(o.store, {
           bearerToken: bm[1],
           timestamp: String(req.headers["x-timestamp"] ?? ""),
           signature: String(req.headers["x-signature"] ?? ""),

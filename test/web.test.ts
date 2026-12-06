@@ -732,11 +732,40 @@ test("defensa móvil (MTD): enrolamiento, ingesta HMAC, baseline/drift, reglas M
   const triJson = await triRes.json();
   assert.ok(triJson.detections.length >= 2);
 
-  // 5. Comando remoto y Kill Switch por dispositivo
+  // 5. Comando remoto, confirmación HMAC (/api/devices/commands/ack), reporte PDF y Kill Switch
   assert.equal((await ana.call("POST", `/api/mobile/devices/${dev.device_id}/commands`, { command: "audit_now" })).status, 200);
-  const nextIngest = await (await sendTelemetry({ device_id: dev.device_id, telemetry_source: "agent_root", posture: {}, events: [] })).json();
+  const nextIngest = await (await sendTelemetry({
+    device_id: dev.device_id,
+    telemetry_source: "agent_root",
+    posture: { cpu_cores: 8, memory_gb: 16, memory_used_pct: 52, firewall_enabled: false, open_ports_count: 1, active_connections_count: 1 },
+    events: [
+      { category: "listening_port", protocol: "tcp", bind_ip: "0.0.0.0", port: 3389, process: "svchost.exe", pid: 1020 },
+      { category: "network_flow", protocol: "tcp", src_ip: "192.168.1.10", src_port: 51234, dst_ip: "1.1.1.1", dst_port: 443, state: "ESTABLISHED", process: "node.exe" },
+    ],
+  })).json();
   assert.equal(nextIngest.pendingCommands.length, 1);
   assert.equal(nextIngest.pendingCommands[0].command, "audit_now");
+  assert.ok(nextIngest.detections.some((x: any) => x.technique === "T1021"));
+
+  const cmdId = nextIngest.pendingCommands[0].id;
+  const ackBody = JSON.stringify({ device_id: dev.device_id, command_id: cmdId, status: "done", result: { message: "Auditoría completada" } });
+  const ackTs = new Date().toISOString();
+  const ackSig = createHmac("sha256", dev.hmac_secret_key).update(ackTs + ackBody).digest("hex");
+  const ackRes = await fetch(base + "/api/devices/commands/ack", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${dev.device_token}`, "X-Timestamp": ackTs, "X-Signature": ackSig },
+    body: ackBody,
+  });
+  assert.equal(ackRes.status, 200);
+
+  const detailAfterAck = await ana.call("GET", `/api/mobile/devices/${dev.device_id}`);
+  assert.equal(detailAfterAck.json.commands[0].status, "done");
+  assert.ok(detailAfterAck.json.commands[0].ackedAt);
+
+  const pdfRes = await fetch(`${base}/api/mobile/devices/${dev.device_id}/report?format=pdf`, { headers: { Cookie: ana.cookie } });
+  assert.equal(pdfRes.status, 200);
+  const pdfHead = Buffer.from(await pdfRes.arrayBuffer()).subarray(0, 5).toString("latin1");
+  assert.equal(pdfHead, "%PDF-");
 
   assert.equal((await ana.call("POST", `/api/mobile/devices/${dev.device_id}/kill`, { active: true })).status, 200);
   assert.equal((await sendTelemetry({ device_id: dev.device_id, telemetry_source: "agent_root", posture: {}, events: [] })).status, 403);

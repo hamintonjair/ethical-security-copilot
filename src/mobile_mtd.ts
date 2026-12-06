@@ -37,6 +37,7 @@ export const MobileTelemetryIn = z.object({
   posture: z.object({
     os_version: z.string().max(80).optional(),
     model: z.string().max(120).optional(),
+    hostname: z.string().max(120).optional(),
     architecture: z.string().max(40).optional(),
     security_patch: z.string().max(40).optional(),
     selinux_status: z.string().max(40).optional(),
@@ -46,6 +47,25 @@ export const MobileTelemetryIn = z.object({
     user_ca_certs_count: z.number().int().min(0).max(500).optional(),
     webgl_renderer: z.string().max(240).optional(),
     emulator_suspected: z.boolean().optional(),
+    cpu_cores: z.number().int().min(1).max(512).optional(),
+    memory_gb: z.number().min(0).max(4096).optional(),
+    memory_used_pct: z.number().min(0).max(100).optional(),
+    uptime_hours: z.number().min(0).max(1_000_000).optional(),
+    firewall_enabled: z.boolean().optional(),
+    antivirus_status: z.string().max(120).optional(),
+    timezone: z.string().max(80).optional(),
+    language: z.string().max(40).optional(),
+    screen_res: z.string().max(40).optional(),
+    connection_type: z.string().max(40).optional(),
+    rtt_ms: z.number().min(0).max(60_000).optional(),
+    open_ports_count: z.number().int().min(0).max(65535).optional(),
+    active_connections_count: z.number().int().min(0).max(65535).optional(),
+    processes_count: z.number().int().min(0).max(100_000).optional(),
+    interfaces: z.array(z.object({
+      name: z.string().max(80),
+      ip: z.string().max(80),
+      family: z.string().max(16).optional(),
+    })).max(32).optional(),
   }).default({}),
   network_context: z.object({
     public_ip: z.string().max(80).optional(),
@@ -67,6 +87,13 @@ export const MobileTelemetryIn = z.object({
 export const MobileCommandIn = z.object({
   command: z.enum(MOBILE_COMMANDS),
   params: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const DeviceCommandAckIn = z.object({
+  device_id: z.string().trim().min(3).max(120),
+  command_id: z.string().uuid(),
+  status: z.enum(["done", "failed", "unsupported"]).default("done"),
+  result: z.record(z.string(), z.unknown()).default({}),
 });
 
 export interface MobileBaseline {
@@ -195,6 +222,21 @@ export function evaluateMitreRules(
       }
     }
 
+    if (ev.category === "listening_port") {
+      const port = Number(ev.port ?? 0);
+      const bind = String(ev.bind_ip ?? "");
+      const wildcard = bind === "0.0.0.0" || bind === "::" || bind === "*";
+      if (wildcard && [23, 445, 3389, 5555, 5900].includes(port)) {
+        out.push({
+          rule: `Puerto sensible expuesto en red (${port}/TCP)`,
+          technique: "T1021",
+          severity: port === 5555 || port === 23 ? "high" : "medium",
+          target: `${bind}:${port}`,
+          detail: `El puerto ${port} (${String(ev.process ?? "proceso del sistema")}) escucha en todas las interfaces (${bind}).`,
+        });
+      }
+    }
+
     if (ev.category === "network_flow" || ev.category === "dns_query") {
       const dstIp = typeof ev.dst_ip === "string" ? ev.dst_ip.toLowerCase() : "";
       const dstDom = typeof ev.dst_domain === "string" ? ev.dst_domain.toLowerCase() : "";
@@ -252,6 +294,23 @@ export function evaluateMitreRules(
       detail: "El control de acceso obligatorio (SELinux) está deshabilitado.",
     });
   }
+  if (payload.posture.firewall_enabled === false) {
+    out.push({
+      rule: "Firewall del sistema desactivado",
+      technique: "Postura Host",
+      severity: "high",
+      detail: "Al menos un perfil del firewall local se reportó en estado OFF.",
+    });
+  }
+  const ipTz = typeof (payload.network_context.ip_intel as any)?.timezone === "string" ? String((payload.network_context.ip_intel as any).timezone) : "";
+  if (payload.posture.timezone && ipTz && payload.posture.timezone !== ipTz) {
+    out.push({
+      rule: "Discrepancia entre Zona Horaria y Red IP",
+      technique: "Postura Red",
+      severity: "low",
+      detail: `El equipo reporta zona horaria ${payload.posture.timezone}, pero su IP pública geolocaliza en ${ipTz} (posible VPN, proxy o viaje).`,
+    });
+  }
 
   return out;
 }
@@ -298,11 +357,11 @@ export async function enrollDevice(store: Store, input: z.infer<typeof DeviceEnr
   return { device_id: deviceId, device_token: deviceToken, hmac_secret_key: hmacSecret, organization: row.organization as string, profile: row.profile as string };
 }
 
-export async function verifyAndIngestTelemetry(
+async function verifyDeviceHmac(
   store: Store,
-  opts: { bearerToken: string; timestamp: string; signature: string; rawBody: string; payload: z.infer<typeof MobileTelemetryIn> },
-): Promise<{ ok: true; drift: DriftItem[]; detections: MitreDetection[]; pendingCommands: any[] } | { ok: false; status: number; code: string; message: string }> {
-  const dev = (await store.db.query("select * from public.mobile_devices where id=$1", [opts.payload.device_id]))[0];
+  opts: { deviceId: string; bearerToken: string; timestamp: string; signature: string; rawBody: string },
+): Promise<{ ok: true; dev: any } | { ok: false; status: number; code: string; message: string }> {
+  const dev = (await store.db.query("select * from public.mobile_devices where id=$1", [opts.deviceId]))[0];
   if (!dev) return { ok: false, status: 401, code: "UNAUTHORIZED", message: "Dispositivo no reconocido." };
 
   const tokenGot = sha256(opts.bearerToken);
@@ -323,8 +382,51 @@ export async function verifyAndIngestTelemetry(
   if (expectedSig.length !== gotSig.length || !timingSafeEqual(Buffer.from(expectedSig), Buffer.from(gotSig))) {
     return { ok: false, status: 401, code: "BAD_SIGNATURE", message: "Firma HMAC-SHA256 inválida." };
   }
+  return { ok: true, dev };
+}
 
-  return recordTelemetry(store, dev, opts.payload);
+export async function verifyAndIngestTelemetry(
+  store: Store,
+  opts: { bearerToken: string; timestamp: string; signature: string; rawBody: string; payload: z.infer<typeof MobileTelemetryIn> },
+): Promise<{ ok: true; drift: DriftItem[]; detections: MitreDetection[]; pendingCommands: any[] } | { ok: false; status: number; code: string; message: string }> {
+  const auth = await verifyDeviceHmac(store, {
+    deviceId: opts.payload.device_id,
+    bearerToken: opts.bearerToken,
+    timestamp: opts.timestamp,
+    signature: opts.signature,
+    rawBody: opts.rawBody,
+  });
+  if (!auth.ok) return auth;
+  return recordTelemetry(store, auth.dev, opts.payload);
+}
+
+export async function ackMobileCommand(
+  store: Store,
+  opts: { bearerToken: string; timestamp: string; signature: string; rawBody: string; payload: z.infer<typeof DeviceCommandAckIn> },
+): Promise<{ ok: true; id: string; status: string } | { ok: false; status: number; code: string; message: string }> {
+  const auth = await verifyDeviceHmac(store, {
+    deviceId: opts.payload.device_id,
+    bearerToken: opts.bearerToken,
+    timestamp: opts.timestamp,
+    signature: opts.signature,
+    rawBody: opts.rawBody,
+  });
+  if (!auth.ok) return auth;
+  const rows = await store.db.query(
+    `update public.mobile_commands
+     set status=$3, acked_at=now(), result_json=$4::jsonb
+     where id=$1 and device_id=$2
+     returning id, command, status`,
+    [opts.payload.command_id, auth.dev.id, opts.payload.status, JSON.stringify(opts.payload.result ?? {})],
+  );
+  if (!rows.length) return { ok: false, status: 404, code: "COMMAND_NOT_FOUND", message: "Orden no encontrada para este dispositivo." };
+  await store.audit({
+    actor: auth.dev.id,
+    role: "agent",
+    action: "mobile:command_acked",
+    payload: { deviceId: auth.dev.id, commandId: rows[0].id, command: rows[0].command, status: rows[0].status },
+  });
+  return { ok: true, id: rows[0].id as string, status: rows[0].status as string };
 }
 
 export async function submitWebTriage(
@@ -372,10 +474,14 @@ async function enrichPublicIp(ip?: string) {
         const j: any = await r.json();
         if (j?.success !== false) {
           out.country = j.country || null;
+          out.countryCode = j.country_code || null;
           out.city = j.city || null;
           out.region = j.region || null;
           out.isp = j.connection?.isp || j.connection?.org || null;
           out.asn = j.connection?.asn ? `AS${j.connection.asn}` : null;
+          out.lat = typeof j.latitude === "number" ? j.latitude : null;
+          out.lon = typeof j.longitude === "number" ? j.longitude : null;
+          out.timezone = j.timezone?.id || null;
         }
       }
     } finally { clearTimeout(t); }
@@ -510,4 +616,88 @@ export async function deleteMobileDevice(store: Store, deviceId: string, actor: 
   if (!rows.length) return false;
   await store.audit({ actor, role, action: "mobile:device_deleted", payload: { deviceId, organization: rows[0].organization, label: rows[0].label } });
   return true;
+}
+
+export function computeDevicePostureScore(posture: any, network: any, detections: any[] = []): { score: number; label: string } {
+  let score = 100;
+  if (posture?.hardware_backed_keystore === false) score -= 18;
+  if (posture?.emulator_suspected) score -= 25;
+  if (posture?.firewall_enabled === false) score -= 22;
+  if (posture?.selinux_status === "Permissive") score -= 25;
+  if (network?.webrtc_leak_detected) score -= 8;
+  for (const d of detections) {
+    if (d.severity === "critical") score -= 30;
+    else if (d.severity === "high") score -= 18;
+    else if (d.severity === "medium") score -= 7;
+  }
+  score = Math.max(0, Math.min(100, score));
+  const label = score >= 85 ? "Postura Sólida" : score >= 60 ? "Postura Aceptable" : "Riesgo Elevado";
+  return { score, label };
+}
+
+export function buildMobileDeviceReport(d: NonNullable<Awaited<ReturnType<typeof getMobileDeviceDetail>>>): string {
+  const latest = d.telemetry?.[0];
+  const detections: any[] = latest?.detections ?? [];
+  const drift: any[] = latest?.drift ?? [];
+  const events: any[] = latest?.payload?.events ?? [];
+  const p: any = d.posture ?? {};
+  const n: any = d.network ?? {};
+  const ii: any = n.ip_intel ?? {};
+  const { score, label } = computeDevicePostureScore(p, n, detections);
+
+  const flows = events.filter((e) => e.category === "network_flow");
+  const ports = events.filter((e) => e.category === "listening_port");
+  const pkgs = events.filter((e) => e.category === "package_audit" || e.category === "process_audit");
+
+  const lines: string[] = [
+    `# Diagnóstico de Defensa Móvil / Endpoint: ${d.label}`,
+    "",
+    `- **Organización:** ${d.organization}`,
+    `- **ID de Dispositivo:** \`${d.id}\``,
+    `- **Perfil de Telemetría:** \`${d.profile}\` (Política estricta Zero-Content)`,
+    `- **Puntaje de Postura:** **${score}/100** (${label})`,
+    `- **Estado Operativo:** ${d.killSwitch ? "DETENIDO (Kill Switch)" : "Activo"}`,
+    `- **Última señal:** ${d.lastSeen ?? "—"}`,
+    "",
+    "## 1. Sistema, Hardware y Seguridad Local",
+    `- **Sistema Operativo / Modelo:** ${p.os_version || "—"} · ${p.model || "—"} (${p.architecture || "—"})`,
+    `- **CPU / Memoria / Uptime:** ${p.cpu_cores ? `${p.cpu_cores} núcleos` : "—"} · ${p.memory_gb ? `${p.memory_gb} GB RAM (${p.memory_used_pct ?? "?"}% en uso)` : "—"} · ${p.uptime_hours !== undefined ? `${p.uptime_hours} h activo` : "—"}`,
+    `- **SELinux / Firewall:** SELinux=${p.selinux_status || "—"} · Firewall=${p.firewall_enabled === true ? "Activo" : p.firewall_enabled === false ? "DESACTIVADO" : "—"}`,
+    `- **TEE / Certificados CA de usuario:** Keystore HW=${p.hardware_backed_keystore === true ? "Sí" : p.hardware_backed_keystore === false ? "No" : "—"} · CAs usuario=${p.user_ca_certs_count ?? 0}`,
+    `- **Zona horaria / Pantalla:** ${p.timezone || "—"} · ${p.screen_res || "—"}`,
+    "",
+    "## 2. Inteligencia de Red y Ubicación",
+    `- **IP Pública:** \`${n.public_ip || "—"}\``,
+    `- **Operador / ASN:** ${ii.isp || "—"} ${ii.asn ? `(${ii.asn})` : ""}`,
+    `- **Ubicación IP:** ${[ii.city, ii.region, ii.country].filter(Boolean).join(", ") || "—"}${ii.lat != null && ii.lon != null ? ` (${ii.lat}, ${ii.lon})` : ""}`,
+    `- **Reputación Threat Intel:** ${ii.reputation || "clean"}${ii.reputationDetail ? ` — ${ii.reputationDetail}` : ""}`,
+    `- **Exposición WebRTC:** ${n.webrtc_leak_detected ? `IPs visibles (${(n.webrtc_candidates ?? []).join(", ")})` : "Sin exposición"}`,
+    "",
+    `## 3. Reglas MITRE ATT&CK y Postura (${detections.length})`,
+    ...(detections.length
+      ? detections.map((x) => `- **[${String(x.severity).toUpperCase()}] ${x.rule}** (\`${x.technique}\`): ${x.detail}`)
+      : ["- Sin alertas activas en el último reporte."]),
+    "",
+    `## 4. Desviaciones respecto al Baseline (${drift.length})`,
+    ...(drift.length
+      ? drift.map((dr) => `- **[${String(dr.severity).toUpperCase()}]** ${dr.detail}`)
+      : ["- Sin desviaciones detectadas frente a la línea base."]),
+    "",
+    `## 5. Puertos en Escucha (${ports.length}) y Conexiones Activas (${flows.length})`,
+    ...(ports.slice(0, 25).map((pt) => `- Puerto \`${pt.bind_ip || "*"}:${pt.port}\` (${pt.protocol || "tcp"}) — Proceso: \`${pt.process || "PID " + (pt.pid ?? "?")}\``)),
+    ...(flows.slice(0, 30).map((fl) => `- Conexión \`${fl.dst_ip}:${fl.dst_port}\` (${fl.state || "ESTABLISHED"}) — Proceso: \`${fl.process || "PID " + (fl.pid ?? "?")}\``)),
+    ...(ports.length === 0 && flows.length === 0 ? ["- Sin conexiones o puertos reportados en este perfil."] : []),
+    "",
+    `## 6. Procesos / Paquetes Auditados (${pkgs.length})`,
+    ...(pkgs.slice(0, 30).map((pk) => `- \`${pk.package_name || pk.process || "item"}\`${pk.apk_sha256 ? ` · SHA-256: \`${String(pk.apk_sha256).slice(0, 16)}…\`` : ""}${pk.memory_kb ? ` · RAM: ${Math.round(Number(pk.memory_kb) / 1024)} MB` : ""}`)),
+    ...(pkgs.length === 0 ? ["- Sin paquetes/procesos listados en este corte."] : []),
+    "",
+    `## 7. Historial de Movimientos de Red (${d.telemetry.length})`,
+    ...d.telemetry.slice(0, 15).map((t) => {
+      const nc = t.payload?.network_context ?? {};
+      const info = nc.ip_intel ?? {};
+      return `- **${t.receivedAt}** — IP \`${nc.public_ip || "—"}\` (${[info.isp, info.city, info.country].filter(Boolean).join(" · ") || "—"}) vía \`${t.source}\``;
+    }),
+  ];
+  return lines.join("\n");
 }

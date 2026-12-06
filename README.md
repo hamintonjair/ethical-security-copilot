@@ -184,4 +184,19 @@ Esquema mínimo: `eventId`, `observedAt` (ISO 8601), `severity` (`info|low|mediu
 
 Otras fuentes que exponen una API de consulta en vez de empujar alertas (por ejemplo Microsoft 365 Defender o Google Workspace Admin Reports) pueden integrarse con un pequeño proceso programado que traduzca y firme sus eventos contra el mismo webhook genérico; no hay, por ahora, un conector OAuth nativo para ellas en esta plataforma — se retiraron los que existían (Google Workspace, Microsoft Entra ID) en favor de este modelo único de entrada firmada + correlación, más fácil de extender a cualquier fuente sin depender de un flujo de consentimiento OAuth por cliente.
 
+## Defensa Móvil (MTD) y Telemetría Visual en Tiempo Real
+
+En `/app/#/movil`, la plataforma incorpora diagnóstico sin instalación (**Triaje Web Zero-Install**) y monitoreo continuo firmado con HMAC-SHA256 bajo política estricta **Zero-Content**:
+
+```bash
+# Primera vez (enrola y queda transmitiendo cada 15s, respondiendo órdenes remotas):
+node integrations/mobile/audit-agent.mjs --url https://ethical-security-copilot.onrender.com --enroll <TOKEN> --watch
+
+# Siguientes ejecuciones en el mismo equipo (reutiliza ./esc-mobile-device.json):
+node integrations/mobile/audit-agent.mjs --watch
+```
+
+Incluye anillo de postura `0–100`, radar geográfico SVG por IP/GPS, tabla filtrable de conexiones TCP y puertos en escucha con enriquecimiento Threat Intel en 1 clic, inventario de procesos/paquetes, confirmación en vivo de órdenes (`POST /api/devices/commands/ack`) e informe descargable en PDF (`GET /api/mobile/devices/:id/report?format=pdf`).
+
+
 
