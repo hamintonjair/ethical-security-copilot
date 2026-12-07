@@ -14,12 +14,17 @@ function svg(tag, attrs = {}, ...kids) {
   return el;
 }
 
+// Evita que element.replaceChildren(null) pinte el texto literal "null" en el DOM
+function setChildren(el, ...nodes) {
+  el.replaceChildren(...nodes.flat(Infinity).filter((n) => n != null && n !== false));
+}
+
 const PROFILE_LABEL = {
-  web_triage: "Triaje Web (Zero-Install)",
-  agent_root: "Agente CLI / Root",
+  web_triage: "Vínculo Web en Vivo",
+  agent_root: "Agente PC / Root en Vivo",
   agent_standard: "Agente Estándar (API)",
   dns_gateway: "DNS Privado (DoT/DoH)",
-  webadb: "Auditoría USB (WebADB)",
+  webadb: "Puente Android ADB (Sin Root)",
 };
 const SEV_TONE = { critical: "bad", high: "bad", medium: "warn", low: "mute", info: "mute" };
 const CMD_TONE = { done: "ok", pending: "warn", failed: "bad", unsupported: "mute" };
@@ -82,14 +87,13 @@ function renderWorldRadarSvg(points, repTone = "ok") {
   const eq = projectCoord(0, 0, W, H);
   grid.push(svg("line", { x1: 0, y1: eq.y, x2: W, y2: eq.y, class: "map-eq-line" }));
 
-  // Siluetas continentales esquemáticas (proyección equirectangular 560x250)
   const continents = [
-    "M 62,38 L 150,35 L 176,78 L 146,112 L 122,122 L 95,95 Z", // Norteamérica
-    "M 142,124 L 194,136 L 208,168 L 182,226 L 158,220 L 148,166 Z", // Sudamérica
-    "M 258,44 L 325,38 L 336,76 L 296,88 L 262,80 Z", // Europa
-    "M 255,92 L 326,94 L 344,142 L 316,204 L 284,198 L 260,138 Z", // África
-    "M 332,40 L 484,44 L 502,98 L 452,132 L 382,124 L 340,86 Z", // Asia
-    "M 436,166 L 498,166 L 504,206 L 446,208 Z", // Oceanía
+    "M 62,38 L 150,35 L 176,78 L 146,112 L 122,122 L 95,95 Z",
+    "M 142,124 L 194,136 L 208,168 L 182,226 L 158,220 L 148,166 Z",
+    "M 258,44 L 325,38 L 336,76 L 296,88 L 262,80 Z",
+    "M 255,92 L 326,94 L 344,142 L 316,204 L 284,198 L 260,138 Z",
+    "M 332,40 L 484,44 L 502,98 L 452,132 L 382,124 L 340,86 Z",
+    "M 436,166 L 498,166 L 504,206 L 446,208 Z",
   ];
 
   const trailPts = points.map((pt) => ({ ...pt, ...projectCoord(pt.lat, pt.lon, W, H) }));
@@ -112,7 +116,7 @@ function renderWorldRadarSvg(points, repTone = "ok") {
 
 function isOnlineRecently(iso) {
   if (!iso) return false;
-  return Date.now() - new Date(iso).getTime() < 90_000;
+  return Date.now() - new Date(iso).getTime() < 45_000;
 }
 
 export async function mobileView(ctx) {
@@ -123,9 +127,10 @@ export async function mobileView(ctx) {
   let selectedId = devices[0]?.id ?? null;
   let activeSubTab = "overview";
   let liveTimer = null;
+  const knownIds = new Set(devices.map((d) => d.id));
 
   const detailSlot = h("div", { class: "stack" });
-  const tableBodySlot = h("tbody", {});
+  const devicesPanelSlot = h("div", {});
 
   const stopLiveTimer = () => {
     if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
@@ -164,12 +169,12 @@ export async function mobileView(ctx) {
     const isGlobal = !ctx.me?.user?.organization;
     const fields = [
       ...(isGlobal ? [{ name: "organization", label: "Cliente / Organización", required: true }] : []),
-      { name: "label", label: "Nombre de la persona o equipo", required: true, placeholder: "Ej. Hamilton - Celular corporativo" },
+      { name: "label", label: "Nombre de la persona o equipo", required: true, placeholder: "Ej. Hamilton - Celular Xiaomi" },
     ];
     const v = await formDialog({
-      title: "Generar enlace de Triaje Web (sin instalar nada)",
-      intro: "Crea un enlace único (15 min) para diagnosticar un celular o PC desde el navegador con política Zero-Content.",
-      submit: "Crear enlace",
+      title: "Generar Vínculo Web en Tiempo Real (sin instalar apps)",
+      intro: "Al autorizar el enlace, el dispositivo quedará vinculado de forma continua enviando red, batería, permisos y ubicación cada 10s hasta que se desvincule.",
+      submit: "Crear enlace en vivo",
       fields,
     });
     if (!v) return;
@@ -177,10 +182,10 @@ export async function mobileView(ctx) {
       const r = await api("POST", "/api/mobile/enroll-tokens", { ...v, profile: "web_triage" });
       const triageUrl = `${window.location.origin}/app/mobile-check.html?token=${encodeURIComponent(r.token)}`;
       await confirmDialog({
-        title: "Enlace listo para enviar",
+        title: "Enlace listo (esta pantalla detectará la conexión sola)",
         confirm: "Cerrar",
         body: h("div", { class: "stack" },
-          h("p", { class: "muted" }, "Envía este enlace por WhatsApp, correo o chat. Solo funciona una vez y nunca lee fotos ni mensajes:"),
+          h("p", { class: "muted" }, "Envía este enlace al dispositivo. Apenas el usuario pulse «Autorizar y vincular», aparecerá automáticamente aquí en tiempo real:"),
           h("pre", { class: "report" }, triageUrl),
           h("div", { class: "row" },
             h("button", { type: "button", class: "btn small primary", onclick: () => copyText(triageUrl, "Enlace copiado.") }, "Copiar enlace"),
@@ -189,58 +194,82 @@ export async function mobileView(ctx) {
     } catch (e) { toast(e.message, true); }
   };
 
-  const generateAgentToken = async () => {
+  const generateAgentToken = async (defaultMode = "host") => {
     const isGlobal = !ctx.me?.user?.organization;
     const fields = [
       ...(isGlobal ? [{ name: "organization", label: "Cliente / Organización", required: true }] : []),
-      { name: "label", label: "Etiqueta del equipo", required: true, placeholder: "Ej. Laptop Windows / Android Lab" },
-      { name: "profile", label: "Tipo de agente", type: "select", value: "agent_root", options: [["agent_root", "Agente en Vivo CLI / Root (audit-agent.mjs)"], ["agent_standard", "Agente Estándar / API"]] },
+      { name: "label", label: "Etiqueta del equipo", required: true, placeholder: defaultMode === "adb" ? "Ej. Xiaomi 13 Pro (ADB)" : "Ej. Laptop Windows jojama" },
+      {
+        name: "mode",
+        label: "Qué deseas monitorear en vivo (cada 6s)",
+        type: "select",
+        value: defaultMode,
+        options: [
+          ["host", "Esta PC / Servidor (apps abiertas, red, puertos y cámara/mic)"],
+          ["adb", "Celular Android por cable USB / Wi-Fi ADB (apps que abres en pantalla, permisos y red — SIN ROOT)"],
+        ],
+      },
     ];
     const v = await formDialog({
-      title: "Conectar Agente CLI en Tiempo Real",
-      intro: "Recolecta puertos en escucha, conexiones TCP activas, procesos, firewall, RAM/CPU y responde órdenes como «Auditar ahora».",
+      title: "Conectar Agente en Tiempo Real (PC o Android ADB)",
+      intro: "Muestra en tiempo real cada aplicación que se abre en pantalla, conexiones de red, puertos, cámara/micrófono y permisos críticos.",
       submit: "Generar comando",
       fields,
     });
     if (!v) return;
     try {
-      const r = await api("POST", "/api/mobile/enroll-tokens", v);
-      const cmdEnroll = `node integrations/mobile/audit-agent.mjs --url ${window.location.origin} --enroll ${r.token} --watch`;
-      const cmdNext = `node integrations/mobile/audit-agent.mjs --watch`;
+      const isAdb = v.mode === "adb";
+      const r = await api("POST", "/api/mobile/enroll-tokens", {
+        organization: v.organization,
+        label: v.label,
+        profile: isAdb ? "webadb" : "agent_root",
+      });
+      const flagAdb = isAdb ? "--adb " : "";
+      const cmdEnroll = `node integrations/mobile/audit-agent.mjs ${flagAdb}--url ${window.location.origin} --enroll ${r.token} --watch`;
+      const cmdNext = `node integrations/mobile/audit-agent.mjs ${flagAdb}--watch`;
       await confirmDialog({
-        title: "Comando listo (enrolamiento + monitoreo en vivo)",
+        title: isAdb ? "Comando para Celular Android por ADB (Sin Root)" : "Comando para PC / Servidor en Vivo",
         confirm: "Cerrar",
         body: h("div", { class: "stack-sm" },
-          h("p", { class: "muted" }, "1. Pega este comando en la terminal dentro de la carpeta del proyecto (enrola y queda conectado cada 15s):"),
+          isAdb ? h("p", { class: "wizard-note" }, "Conecta el celular por cable USB (con Depuración USB activa en Opciones de desarrollador) y pega este comando en la terminal de tu PC:") : h("p", { class: "muted" }, "Pega este comando en PowerShell dentro de la carpeta del proyecto:"),
           h("pre", { class: "report" }, cmdEnroll),
           h("div", { class: "row" },
             h("button", { type: "button", class: "btn small primary", onclick: () => copyText(cmdEnroll, "Comando copiado.") }, "Copiar comando en vivo")),
-          h("p", { class: "hint" }, `2. Para futuras sesiones en ese mismo equipo ya no necesitas otro token: basta ejecutar «${cmdNext}».`)),
+          h("p", { class: "hint" }, `El dispositivo quedará vinculado permanentemente. Las próximas veces solo ejecuta: ${cmdNext}`)),
       });
     } catch (e) { toast(e.message, true); }
   };
 
-  const renderDevicesRows = () => {
-    tableBodySlot.replaceChildren(...devices.map((d) => {
-      const online = isOnlineRecently(d.lastSeen);
-      const ii = d.network?.ip_intel ?? {};
-      const loc = [ii.city, ii.country].filter(Boolean).join(", ") || d.network?.public_ip || "—";
-      return h("tr", {
-        class: `link ${d.id === selectedId ? "tr-selected" : ""}`,
-        tabindex: "0",
-        onclick: () => { selectedId = d.id; renderDevicesRows(); loadDetail(d.id); },
-      },
-        h("td", {}, h("span", { class: `live-dot ${online ? "" : "idle"}`, title: online ? "Señal reciente (<90s)" : "Inactivo / puntual" }), h("strong", {}, d.label)),
-        h("td", {}, d.organization),
-        h("td", {}, PROFILE_LABEL[d.profile] ?? d.profile),
-        h("td", {}, loc),
-        h("td", {}, d.killSwitch ? seal("Kill switch", "bad") : online ? seal("En línea", "ok") : seal("Registrado", "mute")),
-        h("td", {}, d.lastSeen ? fmtDate(d.lastSeen) : "—"));
-    }));
+  const renderDevicesPanel = () => {
+    setChildren(devicesPanelSlot, panel(`Dispositivos vinculados (${devices.length})`,
+      devices.length
+        ? h("div", { class: "table-wrap" }, h("table", {},
+            h("thead", {}, h("tr", {}, ["Dispositivo", "App / Actividad actual", "Perfil", "Ubicación / Red", "Estado", "Última señal"].map((t) => h("th", {}, t)))),
+            h("tbody", {}, devices.map((d) => {
+              const online = isOnlineRecently(d.lastSeen);
+              const ii = d.network?.ip_intel ?? {};
+              const loc = [ii.city, ii.country].filter(Boolean).join(", ") || d.network?.public_ip || "—";
+              const fg = d.posture?.foreground_app || (d.posture?.open_ports_count != null ? `${d.posture.active_connections_count ?? 0} conex.` : "—");
+              return h("tr", {
+                class: `link ${d.id === selectedId ? "tr-selected" : ""}`,
+                tabindex: "0",
+                onclick: () => { selectedId = d.id; renderDevicesPanel(); loadDetail(d.id); },
+              },
+                h("td", {}, h("span", { class: `live-dot ${online ? "" : "idle"}`, title: online ? "Transmitiendo en vivo" : "Sin latido en los últimos 45s" }), h("strong", {}, d.label)),
+                h("td", { class: "mono" }, fg),
+                h("td", {}, PROFILE_LABEL[d.profile] ?? d.profile),
+                h("td", {}, loc),
+                h("td", {}, d.killSwitch ? seal("Kill switch", "bad") : online ? seal("En línea (vivo)", "ok") : seal("Vinculado", "mute")),
+                h("td", {}, d.lastSeen ? fmtDate(d.lastSeen) : "—"));
+            }))))
+        : empty("Esperando primer dispositivo…", "Esta pantalla escucha en tiempo real cada 6s. Genera un Vínculo Web o ejecuta el Agente CLI y aparecerá aquí automáticamente.")));
   };
 
   const loadDetail = async (id, silent = false) => {
-    if (!id) { detailSlot.replaceChildren(); return; }
+    if (!id) { setChildren(detailSlot); return; }
+    // No interrumpir si el usuario está escribiendo dentro de un filtro del detalle durante un refresco silencioso
+    if (silent && detailSlot.contains(document.activeElement) && document.activeElement?.tagName === "INPUT") return;
+
     selectedId = id;
     try {
       const d = await api("GET", `/api/mobile/devices/${id}`);
@@ -256,6 +285,7 @@ export async function mobileView(ctx) {
       const ports = events.filter((e) => e.category === "listening_port");
       const flows = events.filter((e) => e.category === "network_flow");
       const pkgs = events.filter((e) => e.category === "package_audit" || e.category === "process_audit");
+      const appTimeline = events.filter((e) => e.category === "app_activity");
       const sensors = events.filter((e) => e.category === "sensor_audit");
       const riskyPkgs = events.filter((e) => e.category === "package_audit" && Array.isArray(e.dangerous_permissions) && e.dangerous_permissions.length > 0);
       const { score, label: scoreLabel, tone: scoreTone } = computePostureScore(p, n, detections);
@@ -264,20 +294,14 @@ export async function mobileView(ctx) {
       const sendCmd = async (command, extra = {}) => {
         try {
           await api("POST", `/api/mobile/devices/${d.id}/commands`, { command, params: extra });
-          toast(`Orden «${command}» enviada. Si el agente está en modo --watch responderá en unos segundos.`);
-          await loadDetail(d.id, true);
-          let polls = 0;
-          const pollId = setInterval(async () => {
-            polls++;
-            if (polls > 4 || selectedId !== d.id) { clearInterval(pollId); return; }
-            await loadDetail(d.id, true);
-          }, 5000);
+          toast(`Orden «${command}» enviada al dispositivo.`);
+          await loadDetail(d.id, false);
         } catch (e) { toast(e.message, true); }
       };
 
       const toggleKill = async () => {
         const next = !d.killSwitch;
-        if (next && !(await confirmDialog({ title: `Activar Kill Switch en ${d.label}`, danger: true, confirm: "Detener dispositivo", body: h("p", { class: "muted" }, "El dispositivo rechazará cualquier envío de telemetría de inmediato.") }))) return;
+        if (next && !(await confirmDialog({ title: `Activar Kill Switch en ${d.label}`, danger: true, confirm: "Bloquear dispositivo", body: h("p", { class: "muted" }, "Rechazará cualquier conexión del dispositivo de inmediato.") }))) return;
         try {
           await api("POST", `/api/mobile/devices/${d.id}/kill`, { active: next });
           toast(next ? "Kill switch activado." : "Dispositivo reactivado.");
@@ -286,15 +310,14 @@ export async function mobileView(ctx) {
       };
 
       const removeDevice = async () => {
-        if (!(await confirmDialog({ title: `Desconectar y eliminar «${d.label}»`, danger: true, confirm: "Desconectar y eliminar", body: h("p", { class: "muted" }, "Se revocará su token de inmediato y se eliminará de esta lista (quedando registro en Auditoría).") }))) return;
+        if (!(await confirmDialog({ title: `Desvincular y eliminar «${d.label}»`, danger: true, confirm: "Desvincular y eliminar", body: h("p", { class: "muted" }, "Se cerrará su vínculo permanente y se revocarán sus llaves de inmediato.") }))) return;
         try {
           await api("POST", `/api/mobile/devices/${d.id}/delete`);
-          toast("Dispositivo desconectado y eliminado.");
+          toast("Dispositivo desvinculado y eliminado.");
           reload();
         } catch (e) { toast(e.message, true); }
       };
 
-      // Coordenadas del historial para el radar SVG (GPS autorizado tiene prioridad sobre IP ciudad)
       const geoPoints = [];
       for (const t of d.telemetry ?? []) {
         const tnc = t.payload?.network_context ?? {};
@@ -310,9 +333,9 @@ export async function mobileView(ctx) {
       const tabBody = h("div", { class: "stack" });
       const tabsDef = [
         ["overview", "Resumen y Mapa IP"],
+        ["processes", `Apps Abiertas y Procesos (${pkgs.length})`],
         ["privacy", `Escudo Anti-Espionaje (${sensors.length + riskyPkgs.length})`],
         ["network", `Red y Puertos (${flows.length + ports.length})`],
-        ["processes", `Procesos y Apps (${pkgs.length})`],
         ["history", `Movimientos y Órdenes (${d.telemetry?.length ?? 0})`],
       ];
 
@@ -322,25 +345,27 @@ export async function mobileView(ctx) {
           const osmUrl = curGeo ? `https://www.openstreetmap.org/?mlat=${encodeURIComponent(curGeo.lat)}&mlon=${encodeURIComponent(curGeo.lon)}#map=11/${encodeURIComponent(curGeo.lat)}/${encodeURIComponent(curGeo.lon)}` : null;
           const repTone = ii.reputation === "malicious" ? "bad" : ii.reputation === "suspicious" ? "warn" : "ok";
 
-          tabBody.replaceChildren(
+          setChildren(tabBody,
             h("div", { class: "mtd-kpis" },
               h("div", { class: "mtd-kpi" },
-                h("span", { class: "k-label" }, "Sistema y CPU"),
-                h("strong", { class: "k-val" }, p.os_version || "—"),
-                h("span", { class: "k-sub" }, `${p.cpu_cores ? `${p.cpu_cores} núcleos · ` : ""}${p.architecture || p.model || "—"}`)),
+                h("span", { class: "k-label" }, "App en Pantalla / CPU"),
+                h("strong", { class: "k-val" }, p.foreground_app || p.os_version || "—"),
+                h("span", { class: "k-sub" }, `${p.os_version || "SO"} · ${p.cpu_cores ? `${p.cpu_cores} núcleos` : (p.model || "—")}`)),
               h("div", { class: "mtd-kpi" },
-                h("span", { class: "k-label" }, "Memoria y Actividad"),
-                h("strong", { class: "k-val" }, p.memory_used_pct != null ? `${p.memory_used_pct}% RAM` : (p.memory_gb ? `~${p.memory_gb} GB` : "—")),
-                p.memory_used_pct != null ? renderMeterBar(p.memory_used_pct, p.memory_used_pct > 88 ? "bad" : p.memory_used_pct > 75 ? "warn" : "ok") : null,
-                h("span", { class: "k-sub" }, `${p.memory_gb ? `${p.memory_gb} GB total` : "Navegador"}${p.uptime_hours != null ? ` · Uptime ${p.uptime_hours}h` : ""}`)),
+                h("span", { class: "k-label" }, "Batería y Memoria"),
+                h("strong", { class: "k-val" }, p.battery_pct != null
+                  ? `${p.battery_pct}%${p.battery_charging ? " ⚡" : ""}`
+                  : (p.memory_used_pct != null ? `${p.memory_used_pct}% RAM` : (p.memory_gb ? `~${p.memory_gb} GB` : "—"))),
+                p.memory_used_pct != null ? renderMeterBar(p.memory_used_pct, p.memory_used_pct > 88 ? "bad" : p.memory_used_pct > 75 ? "warn" : "ok") : (p.battery_pct != null ? renderMeterBar(p.battery_pct, p.battery_pct < 20 ? "bad" : "ok") : null),
+                h("span", { class: "k-sub" }, `${p.memory_gb ? `${p.memory_gb} GB RAM` : ""}${p.storage_quota_gb != null ? ` · Cuota ${p.storage_quota_gb} GB` : ""}${p.uptime_hours != null ? ` · Uptime ${p.uptime_hours}h` : ""}`)),
               h("div", { class: "mtd-kpi" },
                 h("span", { class: "k-label" }, "Superficie de Red"),
-                h("strong", { class: "k-val" }, `${flows.length} activas · ${ports.length} puertos`),
-                h("span", { class: "k-sub" }, p.rtt_ms ? `Latencia TLS ${p.rtt_ms} ms (${p.connection_type || "HTTPS"})` : `Procesos/Apps: ${p.processes_count ?? pkgs.length}`)),
+                h("strong", { class: "k-val" }, `${flows.length} flujos · ${ports.length} puertos`),
+                h("span", { class: "k-sub" }, `${p.connection_type || "IP"}${p.downlink_mbps ? ` ${p.downlink_mbps} Mbps` : ""}${p.rtt_ms ? ` · TLS ${p.rtt_ms} ms` : ""}`)),
               h("div", { class: "mtd-kpi" },
-                h("span", { class: "k-label" }, "Defensas del Equipo"),
+                h("span", { class: "k-label" }, "Defensas y Sensores"),
                 h("strong", { class: "k-val" }, p.firewall_enabled === true ? "Firewall ON" : p.firewall_enabled === false ? "Firewall OFF" : (p.hardware_backed_keystore === true ? "TEE Activo" : "Estándar")),
-                h("span", { class: "k-sub" }, `CAs usuario: ${p.user_ca_certs_count ?? 0} · ${p.emulator_suspected ? "Emulador" : "Hardware físico"}`))),
+                h("span", { class: "k-sub" }, p.cameras_count != null ? `${p.cameras_count} Cám · ${p.microphones_count ?? 0} Mic detectados` : `CAs usuario: ${p.user_ca_certs_count ?? 0} · ${p.emulator_suspected ? "Emulador" : "Físico"}`))),
 
             h("div", { class: "mtd-geo-grid" },
               h("div", { class: "mtd-map-card" },
@@ -349,18 +374,19 @@ export async function mobileView(ctx) {
                   h("span", {}, curGeo ? `${curGeo.title} (${Number(curGeo.lat).toFixed(3)}, ${Number(curGeo.lon).toFixed(3)})` : "Sin coordenadas públicas")),
                 renderWorldRadarSvg(geoPoints, repTone),
                 h("div", { class: "mtd-map-head" },
-                  h("span", {}, geoPoints.length > 1 ? `Puntos trazados en historial: ${geoPoints.length}` : " Monitoreo pasivo Zero-Content"),
+                  h("span", {}, geoPoints.length > 1 ? `Puntos trazados en historial: ${geoPoints.length}` : "Sincronización continua en tiempo real"),
                   osmUrl ? h("a", { class: "btn small", href: osmUrl, target: "_blank", rel: "noopener noreferrer" }, "Abrir en OpenStreetMap ↗") : null)),
 
               h("div", { class: "mtd-intel-card" },
                 h("div", { class: "stack-sm" },
                   h("div", { class: "row" },
-                    h("strong", { class: "grow" }, "Identidad de Red e ISP"),
+                    h("strong", { class: "grow" }, "Identidad de Red, Pantalla e ISP"),
                     ii.reputation ? seal(ii.reputation === "clean" ? "IP Limpia" : String(ii.reputation), repTone) : seal("Verificada", "ok")),
                   h("dl", { class: "facts" },
                     h("dt", {}, "IP Pública"), h("dd", { class: "mono" }, n.public_ip || "—"),
                     h("dt", {}, "Operador / ASN"), h("dd", {}, `${ii.isp || "—"}${ii.asn ? ` (${ii.asn})` : ""}`),
                     h("dt", {}, "Ciudad / País"), h("dd", {}, [ii.city, ii.region, ii.country].filter(Boolean).join(", ") || "—"),
+                    h("dt", {}, "Pantalla / Orientación"), h("dd", {}, `${p.screen_res || "—"}${p.screen_orientation ? ` (${p.screen_orientation})` : ""}`),
                     h("dt", {}, "Zona horaria"), h("dd", {}, `${p.timezone || "—"}${ii.timezone && p.timezone && ii.timezone !== p.timezone ? ` (IP: ${ii.timezone})` : ""}`),
                     h("dt", {}, "WebRTC"), h("dd", {}, n.webrtc_leak_detected ? `Visible (${(n.webrtc_candidates ?? []).join(", ")})` : "Sin exposición"),
                     h("dt", {}, "Modelo / GPU"), h("dd", {}, p.webgl_renderer || p.model || "—"))),
@@ -392,6 +418,73 @@ export async function mobileView(ctx) {
           return;
         }
 
+        if (activeSubTab === "processes") {
+          const webSandboxBanner = d.profile === "web_triage"
+            ? h("div", { class: "wizard-note" },
+                h("div", { class: "row" },
+                  h("span", { class: "grow" },
+                    h("strong", {}, "¿Quieres ver todas las apps instaladas y qué app abres en tiempo real en este celular Android? "),
+                    "Por seguridad de Android, una página web solo ve su propia pestaña. Conecta el celular por cable USB (Depuración USB activa, sin Root) y usa el Puente Android ADB:"),
+                  canOps ? h("button", { type: "button", class: "btn small primary", onclick: () => generateAgentToken("adb") }, "Conectar este Android por ADB (Sin Root)") : null))
+            : null;
+
+          if (!pkgs.length && !appTimeline.length) {
+            setChildren(tabBody,
+              webSandboxBanner,
+              empty("Sin procesos ni apps reportadas aún", "Ejecuta el Agente CLI (--watch) o el Puente Android ADB (--adb --watch) para ver cada aplicación que se abre en tiempo real."));
+            return;
+          }
+
+          const qIn = h("input", { type: "text", placeholder: "Buscar app abierta, paquete Android o proceso…" });
+          const procBody = h("tbody", {});
+          const maxMem = Math.max(1, ...pkgs.map((x) => Number(x.memory_kb) || 0));
+
+          const drawProcs = () => {
+            const q = qIn.value.trim().toLowerCase();
+            const list = pkgs.filter((x) => !q || JSON.stringify(x).toLowerCase().includes(q));
+            setChildren(procBody, ...(list.length ? list.map((ev) => {
+              const memMb = ev.memory_kb ? Math.round((Number(ev.memory_kb) / 1024) * 10) / 10 : null;
+              const pct = ev.memory_kb ? Math.round((Number(ev.memory_kb) / maxMem) * 100) : 0;
+              return h("tr", { class: ev.in_foreground ? "tr-selected" : "" },
+                h("td", {},
+                  ev.in_foreground ? seal("En pantalla ahora", "ok") : (ev.open_window ? seal("Ventana abierta", "warn") : (ev.category === "package_audit" ? seal("App instalada", "mute") : seal("Fondo", "mute")))),
+                h("td", {}, h("strong", {}, ev.package_name || ev.process || "—"), ev.pid ? h("span", { class: "mono muted" }, ` · PID ${ev.pid}`) : null),
+                h("td", {}, memMb != null
+                  ? h("div", { class: "stack-xs" }, h("span", { class: "mono" }, `${memMb} MB`), renderMeterBar(pct, memMb > 600 ? "warn" : "ok"))
+                  : (ev.installer || "Activa")),
+                h("td", { class: "mono" }, ev.apk_sha256 ? `${String(ev.apk_sha256).slice(0, 20)}…` : (Array.isArray(ev.dangerous_permissions) && ev.dangerous_permissions.length ? ev.dangerous_permissions.join(", ") : "Normal")));
+            }) : [h("tr", {}, h("td", { colspan: "4", class: "muted" }, "Sin coincidencias."))]));
+          };
+          qIn.addEventListener("input", drawProcs);
+          drawProcs();
+
+          setChildren(tabBody,
+            webSandboxBanner,
+            appTimeline.length
+              ? h("div", { class: "stack-xs" },
+                  h("h3", {}, `Secuencia en tiempo real de aplicaciones abiertas (${appTimeline.length})`),
+                  h("div", { class: "mtd-chip-list" }, appTimeline.map((a, idx) =>
+                    h("span", { class: "mtd-chip" },
+                      idx === 0 ? seal("Actual", "ok") : null,
+                      h("strong", { class: "mono" }, a.app),
+                      h("span", { class: "muted" }, new Date(a.switched_at_utc).toLocaleTimeString("es-CO"))))))
+              : null,
+            h("div", { class: "mtd-filter-bar" },
+              qIn,
+              canOps && d.profile !== "web_triage" ? h("button", {
+                type: "button",
+                class: "btn small",
+                onclick: async () => {
+                  const v = await formDialog({ title: "Aislar / inhabilitar paquete Android", submit: "Enviar orden", fields: [{ name: "package_name", label: "Nombre del paquete", required: true, placeholder: "com.ejemplo.sospechoso" }] });
+                  if (v) sendCmd("disable_package", v);
+                },
+              }, "Aislar paquete Android") : null),
+            h("div", { class: "table-wrap" }, h("table", {},
+              h("thead", {}, h("tr", {}, ["Estado en Vivo", "Aplicación / Proceso", "RAM / Origen", "Permisos / Integridad"].map((t) => h("th", {}, t)))),
+              procBody)));
+          return;
+        }
+
         if (activeSubTab === "privacy") {
           const bp = p.browser_permissions ?? {};
           const activeCamApps = sensors.filter((s) => s.sensor === "webcam" && s.active_now).map((s) => s.app);
@@ -400,7 +493,7 @@ export async function mobileView(ctx) {
           const openRevokePermDialog = async (defaultPkg = "", defaultPerm = "CAMERA") => {
             const v = await formDialog({
               title: "Revocar permiso sensible en Android",
-              intro: "Envía la orden pm revoke al agente Android privilegiado para quitarle acceso al sensor o registro.",
+              intro: "Envía la orden pm revoke al agente Android (ADB o Root) para quitarle acceso al sensor.",
               submit: "Revocar permiso",
               fields: [
                 { name: "package_name", label: "Paquete Android", required: true, value: defaultPkg, placeholder: "com.ejemplo.sospechoso" },
@@ -423,16 +516,16 @@ export async function mobileView(ctx) {
             if (v) sendCmd("revoke_permission", v);
           };
 
-          tabBody.replaceChildren(
+          setChildren(tabBody,
             h("div", { class: "mtd-kpis" },
               h("div", { class: "mtd-kpi" },
                 h("span", { class: "k-label" }, "Estado de Cámara"),
                 h("strong", { class: "k-val" }, p.camera_active_now ? "EN USO AHORA" : (bp.camera ? `Permiso: ${bp.camera}` : "Libre / Inactiva")),
-                h("span", { class: "k-sub" }, activeCamApps.length ? `Abierta por: ${activeCamApps.join(", ")}` : "Sin captura activa detectada")),
+                h("span", { class: "k-sub" }, activeCamApps.length ? `Abierta por: ${activeCamApps.join(", ")}` : (p.cameras_count != null ? `${p.cameras_count} cámara(s) detectadas` : "Sin captura activa"))),
               h("div", { class: "mtd-kpi" },
                 h("span", { class: "k-label" }, "Estado de Micrófono"),
                 h("strong", { class: "k-val" }, p.mic_active_now ? "EN USO AHORA" : (bp.microphone ? `Permiso: ${bp.microphone}` : "Libre / Inactivo")),
-                h("span", { class: "k-sub" }, activeMicApps.length ? `Abierto por: ${activeMicApps.join(", ")}` : "Sin captura de audio activa")),
+                h("span", { class: "k-sub" }, activeMicApps.length ? `Abierto por: ${activeMicApps.join(", ")}` : (p.microphones_count != null ? `${p.microphones_count} micrófono(s) detectados` : "Sin captura de audio"))),
               h("div", { class: "mtd-kpi" },
                 h("span", { class: "k-label" }, "Apps con Permisos Críticos"),
                 h("strong", { class: "k-val" }, String(riskyPkgs.length)),
@@ -440,11 +533,11 @@ export async function mobileView(ctx) {
               h("div", { class: "mtd-kpi" },
                 h("span", { class: "k-label" }, "Modo de Auditoría"),
                 h("strong", { class: "k-val" }, "Defensivo Puro"),
-                h("span", { class: "k-sub" }, "Detecta intrusos sin leer chats ni encender cámara"))),
+                h("span", { class: "k-sub" }, "Detecta abusos sin leer chats ni encender cámara"))),
 
             Object.keys(bp).length
               ? h("div", { class: "stack-xs" },
-                  h("strong", {}, "Permisos pasivos consultados en el navegador"),
+                  h("strong", {}, "Estado en vivo de permisos del navegador"),
                   h("div", { class: "mtd-chip-list" }, Object.entries(bp).map(([k, val]) =>
                     h("span", { class: "mtd-chip" }, h("strong", {}, k), " ", seal(String(val), val === "granted" ? "warn" : "ok")))))
               : null,
@@ -461,8 +554,8 @@ export async function mobileView(ctx) {
                       h("td", {}, s.last_used_utc ? fmtDate(s.last_used_utc) : "—"),
                       h("td", { class: "mono muted" }, s.app_path || s.consent || "App del sistema"))))))
                 : h("p", { class: "muted" }, d.profile === "web_triage"
-                    ? "El navegador web no expone el historial global de cámara de otras apps. Ejecuta el Agente CLI (--watch) en PC o Android para ver qué ejecutables accedieron a cámara y micrófono."
-                    : "Ningún ejecutable registra accesos recientes a cámara o micrófono en ConsentStore.")),
+                    ? "En Vínculo Web se auditan los permisos del navegador. Para auditar el registro global de cámara/micrófono de todas las apps del teléfono, conéctalo con el botón «Conectar Android por ADB»."
+                    : "Ningún ejecutable registra accesos activos o recientes a cámara/micrófono.")),
 
             h("div", { class: "stack-sm" },
               h("div", { class: "row" },
@@ -490,33 +583,31 @@ export async function mobileView(ctx) {
 
             h("div", { class: "wizard-note" },
               h("strong", {}, "Protocolo rápido de contención ante sospecha de espionaje: "),
-              "1) En Android revisa Ajustes → Seguridad y privacidad → Administrador de permisos (Cámara, Micrófono, SMS, Registro de llamadas) y desactiva cualquier app en Ajustes → Accesibilidad que no reconozcas. ",
+              "1) En Android revisa Ajustes → Seguridad y privacidad → Administrador de permisos (Cámara, Micrófono, SMS, Registro de llamadas) y desactiva cualquier app desconocida en Ajustes → Accesibilidad. ",
               "2) Revisa WhatsApp / Telegram → Dispositivos vinculados y cierra sesiones desconocidas. ",
-              "3) En Windows ve a Configuración → Privacidad y seguridad → Cámara / Micrófono para cortar el acceso a ejecutables sospechosos."));
+              "3) En Windows ve a Configuración → Privacidad y seguridad → Cámara / Micrófono para bloquear ejecutables no autorizados."));
           return;
         }
 
         if (activeSubTab === "network") {
           if (!flows.length && !ports.length) {
-            tabBody.replaceChildren(empty(
-              "Sin telemetría de sockets en este perfil",
-              d.profile === "web_triage"
-                ? "El navegador móvil (Triaje Web) aísla la tabla de sockets del sistema por sandbox. Para inspeccionar puertos en escucha y conexiones TCP por proceso en vivo, conecta el Agente CLI (audit-agent.mjs --watch)."
-                : "Ejecuta «node integrations/mobile/audit-agent.mjs --watch» o pulsa «Auditar ahora» para recibir las conexiones y puertos activos del equipo.",
+            setChildren(tabBody, empty(
+              "Sin flujos de red registrados aún",
+              "Abre de nuevo el enlace en el dispositivo (para activar el latido continuo cada 10s) o conecta el Agente CLI / ADB (--watch).",
             ));
             return;
           }
 
           let mode = "all";
-          const qIn = h("input", { type: "text", placeholder: "Filtrar por proceso (ej. chrome, svchost), IP o puerto (ej. 443)…" });
+          const qIn = h("input", { type: "text", placeholder: "Filtrar por proceso, IP o puerto…" });
           const netRowsSlot = h("tbody", {});
           const externalCount = flows.filter((f) => !isPrivateIp(f.dst_ip)).length;
 
           const drawNetRows = () => {
             const q = qIn.value.trim().toLowerCase();
             const combined = [
-              ...flows.map((f) => ({ kind: "flow", proc: f.process || `PID:${f.pid ?? "?"}`, pid: f.pid, local: `${f.src_ip || "*"}:${f.src_port || "*"}`, remote: `${f.dst_ip}:${f.dst_port}`, dstIp: f.dst_ip, port: f.dst_port, state: f.state || "ESTABLISHED", external: !isPrivateIp(f.dst_ip) })),
-              ...ports.map((pt) => ({ kind: "listen", proc: pt.process || `PID:${pt.pid ?? "?"}`, pid: pt.pid, local: `${pt.bind_ip || "*"}:${pt.port}`, remote: "En escucha (entrante)", dstIp: pt.bind_ip, port: pt.port, state: "LISTENING", external: pt.bind_ip === "0.0.0.0" || pt.bind_ip === "::" || pt.bind_ip === "*" })),
+              ...flows.map((f) => ({ kind: "flow", proc: f.process || `PID:${f.pid ?? "?"}`, pid: f.pid, local: `${f.src_ip || "*"}:${f.src_port || "*"}`, remote: `${f.dst_ip}:${f.dst_port}`, dstIp: f.dst_ip, state: f.state || "ESTABLISHED", external: !isPrivateIp(f.dst_ip) })),
+              ...ports.map((pt) => ({ kind: "listen", proc: pt.process || `PID:${pt.pid ?? "?"}`, pid: pt.pid, local: `${pt.bind_ip || "*"}:${pt.port}`, remote: "En escucha (entrante)", dstIp: pt.bind_ip, state: "LISTENING", external: pt.bind_ip === "0.0.0.0" || pt.bind_ip === "::" || pt.bind_ip === "*" })),
             ].filter((row) => {
               if (mode === "external" && !(row.kind === "flow" && row.external)) return false;
               if (mode === "listen" && row.kind !== "listen") return false;
@@ -524,88 +615,40 @@ export async function mobileView(ctx) {
               return `${row.proc} ${row.local} ${row.remote} ${row.state}`.toLowerCase().includes(q);
             });
 
-            netRowsSlot.replaceChildren(...(combined.length ? combined.map((r) => h("tr", {},
-              h("td", {}, r.kind === "flow" ? seal("Conexión TCP", r.external ? "warn" : "mute") : seal("Puerto Escucha", r.external ? "warn" : "ok")),
+            setChildren(netRowsSlot, ...(combined.length ? combined.map((r) => h("tr", {},
+              h("td", {}, r.kind === "flow" ? seal("Conexión", r.external ? "warn" : "mute") : seal("Puerto Escucha", r.external ? "warn" : "ok")),
               h("td", {}, h("strong", {}, r.proc), r.pid ? h("span", { class: "muted mono" }, ` (${r.pid})`) : null),
               h("td", { class: "mono" }, r.local),
-              h("td", { class: "mono" }, r.remote, " ", r.kind === "flow" ? seal(r.external ? "IP Pública" : "LAN", r.external ? "ok" : "mute") : (r.external ? seal("Todas las IPs", "warn") : seal("Localhost", "mute"))),
+              h("td", { class: "mono" }, r.remote, " ", r.kind === "flow" ? seal(r.external ? "Externa" : "LAN", r.external ? "ok" : "mute") : (r.external ? seal("Todas las IPs", "warn") : seal("Local", "mute"))),
               h("td", { class: "mono" }, r.state),
-              h("td", {}, r.kind === "flow" && r.external
+              h("td", {}, r.kind === "flow" && r.external && /^\d+\.\d+\.\d+\.\d+$/.test(String(r.dstIp || ""))
                 ? h("button", { type: "button", class: "btn small", onclick: () => inspectIpDialog(r.dstIp) }, "Analizar IP")
                 : "—"))) : [h("tr", {}, h("td", { colspan: "6", class: "muted" }, "Ninguna conexión coincide con el filtro."))]));
           };
 
           qIn.addEventListener("input", drawNetRows);
-          const mkModeBtn = (id, label) => h("button", {
-            type: "button",
-            class: "btn small",
-            onclick: () => { mode = id; drawNetRows(); },
-          }, label);
+          const mkModeBtn = (id, label) => h("button", { type: "button", class: "btn small", onclick: () => { mode = id; drawNetRows(); } }, label);
 
           drawNetRows();
-          tabBody.replaceChildren(
+          setChildren(tabBody,
             h("div", { class: "mtd-kpis" },
-              h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Conexiones hacia Internet"), h("strong", { class: "k-val" }, String(externalCount)), h("span", { class: "k-sub" }, "IPs públicas externas activas")),
-              h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Conexiones totales"), h("strong", { class: "k-val" }, String(flows.length)), h("span", { class: "k-sub" }, "Sesiones TCP establecidas")),
-              h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Puertos abiertos"), h("strong", { class: "k-val" }, String(ports.length)), h("span", { class: "k-sub" }, "Servicios locales en LISTENING"))),
+              h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Destinos Externos"), h("strong", { class: "k-val" }, String(externalCount)), h("span", { class: "k-sub" }, "Conexiones hacia fuera de la LAN")),
+              h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Flujos Activos"), h("strong", { class: "k-val" }, String(flows.length)), h("span", { class: "k-sub" }, "Sesiones de red activas")),
+              h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Puertos en Escucha"), h("strong", { class: "k-val" }, String(ports.length)), h("span", { class: "k-sub" }, "Servicios locales abiertos"))),
             h("div", { class: "mtd-filter-bar" },
               qIn,
               mkModeBtn("all", `Todos (${flows.length + ports.length})`),
-              mkModeBtn("external", `Solo IPs Públicas (${externalCount})`),
-              mkModeBtn("listen", `Solo Puertos (${ports.length})`)),
+              mkModeBtn("external", `Externas (${externalCount})`),
+              mkModeBtn("listen", `Puertos (${ports.length})`)),
             h("div", { class: "table-wrap" }, h("table", {},
-              h("thead", {}, h("tr", {}, ["Tipo", "Proceso (PID)", "Origen Local", "Destino / Exposición", "Estado", "Threat Intel"].map((t) => h("th", {}, t)))),
+              h("thead", {}, h("tr", {}, ["Tipo", "Proceso / Origen", "Endpoint Local", "Destino / Exposición", "Estado", "Threat Intel"].map((t) => h("th", {}, t)))),
               netRowsSlot)));
           return;
         }
 
-        if (activeSubTab === "processes") {
-          if (!pkgs.length) {
-            tabBody.replaceChildren(empty("Sin procesos ni APKs en este reporte", "Adjunta un archivo .apk en el Triaje Web o ejecuta el Agente CLI para listar procesos y paquetes instalados."));
-            return;
-          }
-          const qIn = h("input", { type: "text", placeholder: "Buscar proceso, paquete Android o permiso…" });
-          const procBody = h("tbody", {});
-          const maxMem = Math.max(1, ...pkgs.map((x) => Number(x.memory_kb) || 0));
-
-          const drawProcs = () => {
-            const q = qIn.value.trim().toLowerCase();
-            const list = pkgs.filter((x) => !q || JSON.stringify(x).toLowerCase().includes(q));
-            procBody.replaceChildren(...(list.length ? list.map((ev) => {
-              const memMb = ev.memory_kb ? Math.round((Number(ev.memory_kb) / 1024) * 10) / 10 : null;
-              const pct = ev.memory_kb ? Math.round((Number(ev.memory_kb) / maxMem) * 100) : 0;
-              return h("tr", {},
-                h("td", {}, ev.category === "package_audit" ? seal("Paquete / APK", "ok") : seal("Proceso", "mute")),
-                h("td", {}, h("strong", {}, ev.package_name || ev.process || "—"), ev.pid ? h("span", { class: "mono muted" }, ` · PID ${ev.pid}`) : null),
-                h("td", {}, memMb != null
-                  ? h("div", { class: "stack-xs" }, h("span", { class: "mono" }, `${memMb} MB`), renderMeterBar(pct, memMb > 600 ? "warn" : "ok"))
-                  : (ev.installer || "—")),
-                h("td", { class: "mono" }, ev.apk_sha256 ? `${String(ev.apk_sha256).slice(0, 20)}…` : (Array.isArray(ev.dangerous_permissions) && ev.dangerous_permissions.length ? ev.dangerous_permissions.join(", ") : "Normal")));
-            }) : [h("tr", {}, h("td", { colspan: "4", class: "muted" }, "Sin coincidencias."))]));
-          };
-          qIn.addEventListener("input", drawProcs);
-          drawProcs();
-
-          tabBody.replaceChildren(
-            h("div", { class: "mtd-filter-bar" },
-              qIn,
-              canOps && d.profile !== "web_triage" ? h("button", {
-                type: "button",
-                class: "btn small",
-                onclick: async () => {
-                  const v = await formDialog({ title: "Aislar / inhabilitar paquete Android", submit: "Enviar orden", fields: [{ name: "package_name", label: "Nombre del paquete", required: true, placeholder: "com.ejemplo.sospechoso" }] });
-                  if (v) sendCmd("disable_package", v);
-                },
-              }, "Aislar paquete Android") : null),
-            h("div", { class: "table-wrap" }, h("table", {},
-              h("thead", {}, h("tr", {}, ["Categoría", "Nombre / Identificador", "Uso de RAM / Origen", "Integridad / Permisos"].map((t) => h("th", {}, t)))),
-              procBody)));
-          return;
-        }
-
-        // Pestaña: Movimientos y Órdenes
         const telemetryRows = (d.telemetry ?? []).map((t, idx, arr) => {
           const nc = t.payload?.network_context ?? {};
+          const tp = t.payload?.posture ?? {};
           const info = nc.ip_intel ?? {};
           const prevIp = arr[idx + 1]?.payload?.network_context?.public_ip;
           const ipChanged = prevIp && nc.public_ip && prevIp !== nc.public_ip;
@@ -614,7 +657,7 @@ export async function mobileView(ctx) {
             h("td", {}, fmtDate(t.receivedAt)),
             h("td", { class: "mono" }, nc.public_ip || "—", ipChanged ? [" ", seal("Cambio de IP", "warn")] : null),
             h("td", {}, [info.isp, [info.city, info.country].filter(Boolean).join(", ")].filter(Boolean).join(" · ") || "—"),
-            h("td", { class: "mono" }, g ? `${Number(g.lat).toFixed(4)}, ${Number(g.lon).toFixed(4)}` : (info.lat != null ? `${Number(info.lat).toFixed(2)}, ${Number(info.lon).toFixed(2)} (IP)` : "—")),
+            h("td", { class: "mono" }, tp.foreground_app || (g ? `${Number(g.lat).toFixed(4)}, ${Number(g.lon).toFixed(4)}` : "—")),
             h("td", {}, seal(t.type || "snapshot", "mute"), " ", h("span", { class: "muted" }, t.source)));
         });
 
@@ -622,15 +665,15 @@ export async function mobileView(ctx) {
           h("td", { class: "mono" }, h("strong", {}, c.command)),
           h("td", {}, seal(c.status, CMD_TONE[c.status] ?? "mute")),
           h("td", {}, fmtDate(c.createdAt)),
-          h("td", {}, c.ackedAt ? fmtDate(c.ackedAt) : "En espera del agente (--watch)"),
+          h("td", {}, c.ackedAt ? fmtDate(c.ackedAt) : "Pendiente del próximo latido"),
           h("td", {}, c.result?.message || (c.result && Object.keys(c.result).length ? JSON.stringify(c.result) : "—"))));
 
-        tabBody.replaceChildren(
+        setChildren(tabBody,
           h("div", { class: "stack-sm" },
-            h("h3", {}, `Historial de movimientos de red (${d.telemetry?.length ?? 0})`),
+            h("h3", {}, `Historial de latidos, red y actividad (${d.telemetry?.length ?? 0})`),
             telemetryRows.length
               ? h("div", { class: "table-wrap" }, h("table", {},
-                  h("thead", {}, h("tr", {}, ["Fecha", "IP Pública", "Operador / Ciudad", "Coordenadas", "Tipo"].map((t) => h("th", {}, t)))),
+                  h("thead", {}, h("tr", {}, ["Fecha", "IP Pública", "Operador / Ciudad", "App / GPS", "Origen"].map((t) => h("th", {}, t)))),
                   h("tbody", {}, telemetryRows)))
               : h("p", { class: "muted" }, "Sin reportes registrados.")),
           h("div", { class: "stack-sm" },
@@ -644,7 +687,7 @@ export async function mobileView(ctx) {
 
       const tabNav = h("div", { class: "tabs", role: "tablist" });
       const rebuildTabs = () => {
-        tabNav.replaceChildren(...tabsDef.map(([id, title]) => h("button", {
+        setChildren(tabNav, ...tabsDef.map(([id, title]) => h("button", {
           type: "button",
           role: "tab",
           "aria-selected": String(activeSubTab === id),
@@ -654,98 +697,92 @@ export async function mobileView(ctx) {
       rebuildTabs();
       renderSubTab();
 
-      detailSlot.replaceChildren(panel(`Dispositivo: ${d.label} (${d.organization})`, h("div", { class: "body stack" },
+      setChildren(detailSlot, panel(`Dispositivo: ${d.label} (${d.organization})`, h("div", { class: "body stack" },
         h("div", { class: "score-hero" },
           renderScoreRing(score, scoreTone),
           h("div", { class: "stack-xs grow" },
             h("div", { class: "row" },
               seal(scoreLabel, scoreTone),
               seal(PROFILE_LABEL[d.profile] ?? d.profile, "mute"),
-              d.killSwitch ? seal("Kill switch activo", "bad") : online ? seal("En línea (vivo)", "ok") : seal("Activo", "ok"),
+              d.killSwitch ? seal("Kill switch activo", "bad") : online ? seal("Transmitiendo en vivo", "ok") : seal("Vinculado", "mute"),
+              p.foreground_app ? seal(`App activa: ${p.foreground_app}`, "ok") : null,
+              p.battery_pct != null ? seal(`Batería ${p.battery_pct}%${p.battery_charging ? " ⚡" : ""}`, p.battery_pct < 20 ? "warn" : "mute") : null,
               p.camera_active_now === true ? seal("¡Cámara en uso!", "bad") : (p.camera_active_now === false ? seal("Cámara libre", "ok") : null),
               p.mic_active_now === true ? seal("¡Micrófono en uso!", "bad") : (p.mic_active_now === false ? seal("Mic libre", "ok") : null)),
             h("p", { class: "muted" }, `${p.os_version || "SO"} · ${p.model || d.id} · Última señal: ${d.lastSeen ? fmtDate(d.lastSeen) : "—"}`)),
           h("div", { class: "row" },
-            h("button", { type: "button", class: "btn small", onclick: () => loadDetail(d.id) }, "Refrescar"),
+            h("button", { type: "button", class: "btn small", onclick: () => loadDetail(d.id, false) }, "Refrescar"),
             h("a", { class: "btn small", href: `/api/mobile/devices/${encodeURIComponent(d.id)}/report?format=pdf`, target: "_blank" }, "Descargar PDF"),
-            canOps && d.profile !== "web_triage"
-              ? h("button", { type: "button", class: "btn small primary", onclick: () => sendCmd("audit_now") }, "Auditar ahora")
-              : null,
-            canOps && d.profile !== "web_triage"
-              ? h("button", { type: "button", class: "btn small danger", onclick: () => sendCmd("conditional_access_revoke") }, "Cerrar sesión agente")
-              : null,
+            canOps ? h("button", { type: "button", class: "btn small primary", onclick: () => sendCmd("audit_now") }, "Auditar ahora") : null,
+            canOps ? h("button", { type: "button", class: "btn small danger", onclick: () => sendCmd("conditional_access_revoke") }, "Desconectar sesión") : null,
             canOps ? h("button", { type: "button", class: `btn small ${d.killSwitch ? "" : "danger"}`, onclick: toggleKill }, d.killSwitch ? "Reactivar" : "Kill switch") : null,
             canOps ? h("button", { type: "button", class: "btn small danger", onclick: removeDevice }, "Eliminar") : null)),
         tabNav,
         tabBody)));
     } catch (e) {
-      if (!silent) detailSlot.replaceChildren(errorBox(e));
+      if (!silent) setChildren(detailSlot, errorBox(e));
     }
   };
 
-  renderDevicesRows();
+  renderDevicesPanel();
   if (selectedId) loadDetail(selectedId);
+
+  const pollNow = async () => {
+    try {
+      const fresh = await api("GET", "/api/mobile/devices");
+      let newlyConnected = null;
+      for (const item of fresh) {
+        if (!knownIds.has(item.id)) {
+          knownIds.add(item.id);
+          newlyConnected = item;
+        }
+      }
+      devices = fresh;
+      if (newlyConnected) {
+        selectedId = newlyConnected.id;
+        toast(`📡 Dispositivo detectado y vinculado en vivo: ${newlyConnected.label}`);
+      } else if (!selectedId && devices[0]) {
+        selectedId = devices[0].id;
+      }
+      renderDevicesPanel();
+      if (selectedId) await loadDetail(selectedId, !newlyConnected);
+    } catch {}
+  };
 
   const liveBtn = h("button", {
     type: "button",
-    class: "btn small",
+    class: "btn small primary",
     onclick: () => {
       if (liveTimer) {
         stopLiveTimer();
-        liveBtn.textContent = "Auto-refresco: OFF";
+        liveBtn.textContent = "Escucha en vivo: PAUSADA";
         liveBtn.classList.remove("primary");
       } else {
-        liveBtn.textContent = "Auto-refresco: CADA 12s";
+        liveBtn.textContent = "Escucha en vivo: CADA 6s";
         liveBtn.classList.add("primary");
-        liveTimer = setInterval(async () => {
-          try {
-            devices = await api("GET", "/api/mobile/devices");
-            renderDevicesRows();
-            if (selectedId) await loadDetail(selectedId, true);
-          } catch {}
-        }, 12_000);
+        liveTimer = setInterval(pollNow, 6_000);
       }
     },
-  }, "Auto-refresco: OFF");
+  }, "Escucha en vivo: CADA 6s");
 
-  const webUsbOut = h("p", { class: "muted" }, "Conecta un teléfono Android por cable USB (con Depuración USB activa) en Chrome o Edge para verificar inventario por hardware WebUSB.");
-  const testWebUsb = async () => {
-    if (!navigator.usb) { webUsbOut.textContent = "Este navegador no soporta WebUSB (usa Chrome o Edge de escritorio)."; return; }
-    try {
-      const dev = await navigator.usb.requestDevice({ filters: [{ classCode: 255, subclassCode: 66, protocolCode: 1 }] });
-      webUsbOut.textContent = `✓ Dispositivo ADB autorizado por USB: ${dev.productName || "Android"} (VID: 0x${dev.vendorId.toString(16)}, PID: 0x${dev.productId.toString(16)}).`;
-    } catch (e) { webUsbOut.textContent = `Conexión USB cancelada o sin dispositivo ADB (${e.message}).`; }
-  };
-
-  const onlineCount = devices.filter((d) => isOnlineRecently(d.lastSeen)).length;
-  const agentCount = devices.filter((d) => d.profile !== "web_triage").length;
+  // Activo por defecto para detectar al instante cuando alguien autoriza el enlace o inicia el agente
+  liveTimer = setInterval(pollNow, 6_000);
 
   return {
     crumb: "Defensa Móvil",
     title: "Defensa Móvil",
     node: h("div", { class: "stack" },
       h("div", { class: "page-head" },
-        h("div", {}, h("h1", {}, "Defensa Móvil y Telemetría de Endpoints"),
-          h("p", {}, "Visualiza postura, mapa de red, puertos abiertos, conexiones activas y procesos en vivo bajo política estricta Zero-Content.")),
+        h("div", {}, h("h1", {}, "Defensa Móvil y Monitoreo en Tiempo Real"),
+          h("p", {}, "Detección instantánea de dispositivos vinculados, aplicaciones abiertas en pantalla, red, puertos y escudo anti-espionaje (Zero-Content).")),
         h("div", { class: "row" },
           liveBtn,
           ...(ctx.can("openIncident") ? [
-            h("button", { class: "btn primary", onclick: generateTriageLink }, "Enlace de Triaje Web"),
-            h("button", { class: "btn", onclick: generateAgentToken }, "Conectar Agente en Vivo"),
+            h("button", { class: "btn primary", onclick: generateTriageLink }, "Vínculo Web en Vivo"),
+            h("button", { class: "btn", onclick: () => generateAgentToken("adb") }, "Android por ADB (Sin Root)"),
+            h("button", { class: "btn", onclick: () => generateAgentToken("host") }, "Agente PC en Vivo"),
           ] : []))),
-      devices.length ? h("div", { class: "mtd-kpis" },
-        h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Flota Registrada"), h("strong", { class: "k-val" }, String(devices.length)), h("span", { class: "k-sub" }, `${onlineCount} transmitiendo en vivo (<90s)`)),
-        h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Agentes Continuos"), h("strong", { class: "k-val" }, String(agentCount)), h("span", { class: "k-sub" }, `${devices.length - agentCount} vía Triaje Web sin instalación`)),
-        h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Privacidad Garantizada"), h("strong", { class: "k-val" }, "Zero-Content"), h("span", { class: "k-sub" }, "Solo metadatos técnicos y sockets"))) : null,
-      panel(`Dispositivos registrados (${devices.length})`,
-        devices.length
-          ? h("div", { class: "table-wrap" }, h("table", {},
-              h("thead", {}, h("tr", {}, ["Dispositivo", "Organización", "Perfil", "Ubicación / Red", "Estado", "Última señal"].map((t) => h("th", {}, t)))),
-              tableBodySlot))
-          : empty("Sin dispositivos", "Genera un enlace de Triaje Web o conecta el Agente CLI en vivo para visualizar el primer equipo.")),
-      detailSlot,
-      panel("Auditoría USB puntual (WebUSB / ADB)", h("div", { class: "body stack" },
-        webUsbOut,
-        h("div", {}, h("button", { type: "button", class: "btn small", onclick: testWebUsb }, "Detectar dispositivo Android por USB"))))),
+      devicesPanelSlot,
+      detailSlot),
   };
 }

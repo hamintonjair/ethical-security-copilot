@@ -721,16 +721,39 @@ test("defensa móvil (MTD): enrolamiento, ingesta HMAC, baseline/drift, reglas M
   assert.ok(techs.has("T1417") && techs.has("T1557") && techs.has("T1624") && techs.has("T1407"), JSON.stringify(dJson.detections));
   assert.ok(dJson.drift.some((x: any) => x.kind === "cert_mutation"));
 
-  // 4. Triaje Web Zero-Install (Perfil C)
+  // 4. Triaje Web Zero-Install (Perfil C) con vínculo persistente y auto-desvinculación (/api/devices/unlink)
   const wTok = await ana.call("POST", "/api/mobile/enroll-tokens", { organization: "EmpresaA", label: "iPhone Ventas", profile: "web_triage" });
   const triRes = await fetch(base + "/api/mobile/triage", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: wTok.json.token, posture: { os_version: "18.1", hardware_backed_keystore: false }, network_context: { webrtc_leak_detected: true } }),
+    body: JSON.stringify({ token: wTok.json.token, posture: { os_version: "18.1", hardware_backed_keystore: false, battery_pct: 84, foreground_app: "Monitor Web Activo" }, network_context: { webrtc_leak_detected: true } }),
   });
   assert.equal(triRes.status, 200);
   const triJson = await triRes.json();
   assert.ok(triJson.detections.length >= 2);
+  assert.ok(triJson.deviceId && triJson.deviceToken && triJson.hmacSecret);
+
+  // Latido continuo posterior desde el mismo vínculo web + desvinculación voluntaria
+  const webHbRaw = JSON.stringify({ device_id: triJson.deviceId, telemetry_source: "web_triage", posture: { battery_pct: 82 }, events: [] });
+  const webHbTs = new Date().toISOString();
+  const webHbSig = createHmac("sha256", triJson.hmacSecret).update(webHbTs + webHbRaw).digest("hex");
+  const webHbRes = await fetch(base + "/api/ingest/device", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${triJson.deviceToken}`, "X-Timestamp": webHbTs, "X-Signature": webHbSig },
+    body: webHbRaw,
+  });
+  assert.equal(webHbRes.status, 200);
+
+  const unlinkRaw = JSON.stringify({ device_id: triJson.deviceId });
+  const unlinkTs = new Date().toISOString();
+  const unlinkSig = createHmac("sha256", triJson.hmacSecret).update(unlinkTs + unlinkRaw).digest("hex");
+  const unlinkRes = await fetch(base + "/api/devices/unlink", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${triJson.deviceToken}`, "X-Timestamp": unlinkTs, "X-Signature": unlinkSig },
+    body: unlinkRaw,
+  });
+  assert.equal(unlinkRes.status, 200);
+  assert.equal((await ana.call("GET", `/api/mobile/devices/${triJson.deviceId}`)).status, 404);
 
   // 5. Comando remoto, confirmación HMAC (/api/devices/commands/ack), reporte PDF y Kill Switch
   assert.equal((await ana.call("POST", `/api/mobile/devices/${dev.device_id}/commands`, { command: "audit_now" })).status, 200);

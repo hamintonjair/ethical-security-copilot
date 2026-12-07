@@ -1,7 +1,8 @@
 import { h, panel, seal, copyText } from "./lib.js";
 
 const root = document.getElementById("triage-root");
-const token = new URLSearchParams(location.search).get("token") ?? "";
+const urlToken = new URLSearchParams(location.search).get("token") ?? "";
+const STORAGE_KEY = "esc_mobile_live_v1";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function svg(tag, attrs = {}, ...kids) {
@@ -26,6 +27,49 @@ function renderScoreRing(score, tone) {
     svg("text", { x: 46, y: 63, class: "ring-sub" }, "/ 100"));
 }
 
+function loadSavedSession() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    return s?.deviceId && s?.deviceToken && s?.hmacSecret ? s : null;
+  } catch { return null; }
+}
+
+function saveSession(s) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); } catch {}
+}
+
+function clearSavedSession() {
+  try { localStorage.removeItem(STORAGE_KEY); } catch {}
+}
+
+async function hmacSha256Hex(secret, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sigBuf = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+  return [...new Uint8Array(sigBuf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function signedDevicePost(path, session, bodyObj) {
+  const rawBody = JSON.stringify(bodyObj);
+  const ts = new Date().toISOString();
+  const sig = await hmacSha256Hex(session.hmacSecret, ts + rawBody);
+  const res = await fetch(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.deviceToken}`,
+      "X-Timestamp": ts,
+      "X-Signature": sig,
+    },
+    body: rawBody,
+  });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  return { res, data };
+}
+
 async function detectWebRtcLeak() {
   if (typeof RTCPeerConnection === "undefined") return { leak: false, candidates: [] };
   return new Promise((resolve) => {
@@ -40,7 +84,7 @@ async function detectWebRtcLeak() {
       } else if (!done) { done = true; pc.close(); resolve({ leak: ips.size > 0, candidates: [...ips] }); }
     };
     pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => { if (!done) { done = true; resolve({ leak: false, candidates: [] }); } });
-    setTimeout(() => { if (!done) { done = true; try { pc.close(); } catch {} resolve({ leak: ips.size > 0, candidates: [...ips] }); } }, 2200);
+    setTimeout(() => { if (!done) { done = true; try { pc.close(); } catch {} resolve({ leak: ips.size > 0, candidates: [...ips] }); } }, 2000);
   });
 }
 
@@ -49,9 +93,7 @@ async function measureHttpsRtt() {
     const t0 = performance.now();
     await fetch("/readyz", { cache: "no-store" });
     return Math.max(1, Math.round(performance.now() - t0));
-  } catch {
-    return undefined;
-  }
+  } catch { return undefined; }
 }
 
 function getWebGlRenderer() {
@@ -76,6 +118,37 @@ async function queryBrowserPermissionsPassive() {
   return out;
 }
 
+async function collectBatteryAndStorage() {
+  let batteryPct = undefined;
+  let batteryCharging = undefined;
+  if (navigator.getBattery) {
+    try {
+      const b = await navigator.getBattery();
+      if (typeof b.level === "number") batteryPct = Math.round(b.level * 100);
+      if (typeof b.charging === "boolean") batteryCharging = b.charging;
+    } catch {}
+  }
+  let storageUsedGb = undefined;
+  let storageQuotaGb = undefined;
+  if (navigator.storage?.estimate) {
+    try {
+      const est = await navigator.storage.estimate();
+      if (typeof est.usage === "number") storageUsedGb = Math.round((est.usage / (1024 ** 3)) * 100) / 100;
+      if (typeof est.quota === "number") storageQuotaGb = Math.round((est.quota / (1024 ** 3)) * 10) / 10;
+    } catch {}
+  }
+  let camerasCount = undefined;
+  let microphonesCount = undefined;
+  if (navigator.mediaDevices?.enumerateDevices) {
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      camerasCount = devs.filter((d) => d.kind === "videoinput").length;
+      microphonesCount = devs.filter((d) => d.kind === "audioinput").length;
+    } catch {}
+  }
+  return { batteryPct, batteryCharging, storageUsedGb, storageQuotaGb, camerasCount, microphonesCount };
+}
+
 async function analyzeApkLocally(file) {
   const buf = await file.arrayBuffer();
   const digest = await crypto.subtle.digest("SHA-256", buf);
@@ -85,20 +158,11 @@ async function analyzeApkLocally(file) {
   const textSample = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.length, 768_000)));
   const perms = [];
   const STALKERWARE_PERMS = [
-    "CAMERA",
-    "RECORD_AUDIO",
-    "READ_SMS",
-    "RECEIVE_SMS",
-    "SEND_SMS",
-    "READ_CALL_LOG",
-    "PROCESS_OUTGOING_CALLS",
-    "READ_CONTACTS",
-    "ACCESS_FINE_LOCATION",
-    "BIND_ACCESSIBILITY_SERVICE",
-    "BIND_NOTIFICATION_LISTENER_SERVICE",
-    "BIND_DEVICE_ADMIN",
-    "SYSTEM_ALERT_WINDOW",
-    "REQUEST_INSTALL_PACKAGES",
+    "CAMERA", "RECORD_AUDIO", "READ_SMS", "RECEIVE_SMS", "SEND_SMS",
+    "READ_CALL_LOG", "PROCESS_OUTGOING_CALLS", "READ_CONTACTS",
+    "ACCESS_FINE_LOCATION", "BIND_ACCESSIBILITY_SERVICE",
+    "BIND_NOTIFICATION_LISTENER_SERVICE", "BIND_DEVICE_ADMIN",
+    "SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES",
   ];
   for (const p of STALKERWARE_PERMS) {
     if (textSample.includes(`android.permission.${p}`) || (p.startsWith("BIND_") && textSample.includes(p))) perms.push(p);
@@ -121,200 +185,381 @@ function computeClientScore({ tee, emulator, webrtcLeak, detections }) {
   return { score, label, tone };
 }
 
-function render() {
-  if (!token) {
-    root.replaceChildren(panel("Enlace inválido", h("div", { class: "body stack" },
-      h("p", { class: "err" }, "Falta el token de triaje (?token=…). Solicita un nuevo enlace al equipo de seguridad."))));
+async function collectFullWebSnapshot({ includeGeo = false, apkMeta = null, cachedWebrtc = null } = {}) {
+  let hints = {};
+  if (navigator.userAgentData?.getHighEntropyValues) {
+    try { hints = await navigator.userAgentData.getHighEntropyValues(["platformVersion", "model", "architecture", "fullVersionList"]); } catch {}
+  }
+  let tee = undefined;
+  if (window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) {
+    try { tee = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch {}
+  }
+  const webgl = getWebGlRenderer();
+  const emulator = /swiftshader|llvmpipe|emulator|genymotion/i.test(webgl);
+  const [webrtc, rttMs, browserPerms, hw] = await Promise.all([
+    cachedWebrtc ? Promise.resolve(cachedWebrtc) : detectWebRtcLeak(),
+    measureHttpsRtt(),
+    queryBrowserPermissionsPassive(),
+    collectBatteryAndStorage(),
+  ]);
+
+  let geo = undefined;
+  if (includeGeo && navigator.geolocation) {
+    geo = await new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy_m: Math.round(p.coords.accuracy) }),
+        () => resolve(undefined),
+        { timeout: 4500, maximumAge: 15_000 },
+      );
+    });
+  }
+
+  const cpuCores = typeof navigator.hardwareConcurrency === "number" ? navigator.hardwareConcurrency : undefined;
+  const memoryGb = typeof navigator.deviceMemory === "number" ? navigator.deviceMemory : undefined;
+  const screenRes = window.screen ? `${window.screen.width}x${window.screen.height} (@${Math.round((window.devicePixelRatio || 1) * 10) / 10}x)` : undefined;
+  const orientation = screen.orientation?.type ? String(screen.orientation.type).slice(0, 32) : undefined;
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  const language = navigator.language || undefined;
+  const connType = navigator.connection?.effectiveType ? String(navigator.connection.effectiveType).toUpperCase() : undefined;
+  const downlinkMbps = typeof navigator.connection?.downlink === "number" ? navigator.connection.downlink : undefined;
+  const visState = document.visibilityState === "visible" ? "Monitor Web Activo (Primer plano)" : "Monitor Web (Segundo plano)";
+
+  const events = [
+    {
+      category: "network_flow",
+      protocol: "tcp",
+      src_ip: webrtc.candidates[0] || "dispositivo",
+      src_port: 0,
+      dst_ip: location.hostname,
+      dst_port: location.protocol === "https:" ? 443 : (Number(location.port) || 80),
+      state: "ESTABLISHED",
+      process: "Navegador TLS (Sesión ESC)",
+    },
+    {
+      category: "process_audit",
+      process: visState,
+      pid: 1,
+    },
+  ];
+  for (const candIp of webrtc.candidates) {
+    events.push({
+      category: "network_flow",
+      protocol: "udp/ice",
+      src_ip: candIp,
+      src_port: 0,
+      dst_ip: "stun.l.google.com",
+      dst_port: 19302,
+      state: "ICE_CANDIDATE",
+      process: "WebRTC Interface",
+    });
+  }
+  if (apkMeta) {
+    events.push({
+      category: "package_audit",
+      action: "local_apk_triage",
+      package_name: apkMeta.fileName,
+      apk_sha256: apkMeta.sha256,
+      installer: "unknown_sideload",
+      dangerous_permissions: apkMeta.dangerousPermissions,
+    });
+  }
+
+  const posture = {
+    os_version: hints.platformVersion || navigator.platform || "unknown",
+    model: hints.model || navigator.userAgent.slice(0, 80),
+    architecture: hints.architecture || "",
+    hardware_backed_keystore: tee,
+    webgl_renderer: webgl.slice(0, 200),
+    emulator_suspected: emulator,
+    cpu_cores: cpuCores,
+    memory_gb: memoryGb,
+    screen_res: screenRes,
+    screen_orientation: orientation,
+    timezone,
+    language,
+    connection_type: connType,
+    downlink_mbps: downlinkMbps,
+    rtt_ms: rttMs,
+    battery_pct: hw.batteryPct,
+    battery_charging: hw.batteryCharging,
+    storage_used_gb: hw.storageUsedGb,
+    storage_quota_gb: hw.storageQuotaGb,
+    cameras_count: hw.camerasCount,
+    microphones_count: hw.microphonesCount,
+    foreground_app: visState,
+    open_apps_count: 1,
+    browser_permissions: Object.keys(browserPerms).length ? browserPerms : undefined,
+  };
+
+  return {
+    posture,
+    network_context: {
+      webrtc_leak_detected: webrtc.leak,
+      webrtc_candidates: webrtc.candidates,
+      authorized_geo: geo,
+    },
+    events,
+    webrtc,
+    tee,
+    emulator,
+  };
+}
+
+let liveInterval = null;
+
+function startLiveConnectedView(session, initialResult, initialSnap, apkMetaInitial = null) {
+  if (liveInterval) clearInterval(liveInterval);
+  let currentApk = apkMetaInitial;
+  let lastSnap = initialSnap;
+  let lastServerData = initialResult;
+  let heartbeatCount = 1;
+
+  const statusLine = h("span", { class: "muted" }, `Latidos enviados: 1 · Última sincronización: ${new Date().toLocaleTimeString("es-CO")}`);
+  const apkLiveIn = h("input", { type: "file", accept: ".apk", class: "sr-hide" });
+  const apkLiveMsg = h("span", { class: "hint" }, currentApk ? `APK auditado: ${currentApk.fileName}` : "Puedes escanear un .apk sospechoso en cualquier momento.");
+
+  const sendHeartbeat = async (reason = "heartbeat") => {
+    try {
+      const snap = await collectFullWebSnapshot({
+        includeGeo: !!session.includeGeo,
+        apkMeta: currentApk,
+        cachedWebrtc: lastSnap?.webrtc,
+      });
+      lastSnap = snap;
+      const payload = {
+        schema_version: "1.1.0",
+        device_id: session.deviceId,
+        telemetry_source: "web_triage",
+        timestamp_utc: new Date().toISOString(),
+        telemetry_type: "snapshot",
+        posture: snap.posture,
+        network_context: snap.network_context,
+        events: snap.events,
+      };
+      const { res, data } = await signedDevicePost("/api/ingest/device", session, payload);
+      if (res.status === 401 || res.status === 403) {
+        clearInterval(liveInterval);
+        clearSavedSession();
+        root.replaceChildren(panel("Dispositivo desvinculado", h("div", { class: "body stack" },
+          h("p", { class: "muted" }, res.status === 403
+            ? "La consola de seguridad activó el Kill Switch sobre este dispositivo."
+            : "Este dispositivo fue desconectado desde la plataforma de seguridad."))));
+        return;
+      }
+      if (res.ok) {
+        heartbeatCount++;
+        lastServerData = { ...lastServerData, ...data };
+        statusLine.textContent = `Conectado en tiempo real (${heartbeatCount} envíos · ${new Date().toLocaleTimeString("es-CO")}${reason !== "heartbeat" ? ` · ${reason}` : ""})`;
+
+        for (const cmd of data.pendingCommands || []) {
+          if (cmd.command === "conditional_access_revoke") {
+            await signedDevicePost("/api/devices/commands/ack", session, {
+              device_id: session.deviceId,
+              command_id: cmd.id,
+              status: "done",
+              result: { message: "Sesión web desvinculada remotamente." },
+            });
+            clearInterval(liveInterval);
+            clearSavedSession();
+            root.replaceChildren(panel("Sesión cerrada por seguridad", h("div", { class: "body stack" },
+              h("p", { class: "err" }, "El equipo de seguridad revocó el acceso de esta sesión."))));
+            return;
+          }
+          await signedDevicePost("/api/devices/commands/ack", session, {
+            device_id: session.deviceId,
+            command_id: cmd.id,
+            status: cmd.command === "audit_now" ? "done" : "unsupported",
+            result: { message: cmd.command === "audit_now" ? "Snapshot en vivo actualizado desde el dispositivo." : "No aplicable en navegador." },
+          });
+        }
+        drawCard();
+      }
+    } catch {}
+  };
+
+  apkLiveIn.addEventListener("change", async () => {
+    const f = apkLiveIn.files?.[0];
+    if (!f) return;
+    apkLiveMsg.textContent = "Analizando APK en memoria…";
+    currentApk = await analyzeApkLocally(f);
+    apkLiveMsg.textContent = `✓ ${currentApk.fileName} enviado a consola`;
+    await sendHeartbeat("APK analizado");
+  });
+
+  const unlinkNow = async () => {
+    clearInterval(liveInterval);
+    try { await signedDevicePost("/api/devices/unlink", session, { device_id: session.deviceId }); } catch {}
+    clearSavedSession();
+    root.replaceChildren(panel("Dispositivo desvinculado", h("div", { class: "body stack" },
+      h("p", { class: "muted" }, "Se cerró el vínculo permanente con la plataforma y se borraron las credenciales locales de este navegador."))));
+  };
+
+  const drawCard = () => {
+    const p = lastSnap.posture;
+    const detections = lastServerData?.detections ?? [];
+    const ipIntel = lastServerData?.ipIntel;
+    const assessment = computeClientScore({ tee: lastSnap.tee, emulator: lastSnap.emulator, webrtcLeak: lastSnap.webrtc.leak, detections });
+
+    root.replaceChildren(panel(`Vinculado a ${session.organization} · ${assessment.score}/100`, h("div", { class: "body stack" },
+      h("div", { class: "score-hero" },
+        renderScoreRing(assessment.score, assessment.tone),
+        h("div", { class: "stack-xs grow" },
+          h("div", { class: "row" },
+            seal("En línea (persistente)", "ok"),
+            seal(assessment.label, assessment.tone)),
+          statusLine,
+          h("p", { class: "hint" }, "Este dispositivo seguirá reportando cambios de red, batería, permisos y postura cada 10s mientras esta pestaña esté abierta (y recordará su vínculo si vuelves a abrirla) hasta que pulses «Desvincular»."))),
+
+      h("div", { class: "mtd-kpis" },
+        h("div", { class: "mtd-kpi" },
+          h("span", { class: "k-label" }, "Hardware"),
+          h("strong", { class: "k-val" }, p.cpu_cores ? `${p.cpu_cores} núcleos` : "Físico"),
+          h("span", { class: "k-sub" }, `${p.memory_gb ? `~${p.memory_gb} GB RAM · ` : ""}${p.screen_res || "—"}`)),
+        h("div", { class: "mtd-kpi" },
+          h("span", { class: "k-label" }, "Batería y Almacenamiento"),
+          h("strong", { class: "k-val" }, p.battery_pct != null ? `${p.battery_pct}%${p.battery_charging ? " ⚡" : ""}` : "Protegida"),
+          h("span", { class: "k-sub" }, p.storage_quota_gb != null ? `Cuota nav: ${p.storage_used_gb ?? 0}/${p.storage_quota_gb} GB` : "Zero-Content activo")),
+        h("div", { class: "mtd-kpi" },
+          h("span", { class: "k-label" }, "Red y Velocidad"),
+          h("strong", { class: "k-val" }, `${p.connection_type || "HTTPS"}${p.downlink_mbps ? ` · ${p.downlink_mbps} Mbps` : ""}`),
+          h("span", { class: "k-sub" }, p.rtt_ms ? `Latencia TLS ${p.rtt_ms} ms` : (p.timezone || "—"))),
+        h("div", { class: "mtd-kpi" },
+          h("span", { class: "k-label" }, "Sensores Detectados"),
+          h("strong", { class: "k-val" }, p.cameras_count != null ? `${p.cameras_count} Cám · ${p.microphones_count ?? 0} Mic` : (lastSnap.tee ? "TEE Activo" : "Estándar")),
+          h("span", { class: "k-sub" }, `Cámara: ${p.browser_permissions?.camera || "protegida"}`))),
+
+      h("dl", { class: "facts" },
+        h("dt", {}, "ID de Vínculo"), h("dd", { class: "mono" }, session.deviceId),
+        h("dt", {}, "SO / Modelo / GPU"), h("dd", {}, `${p.os_version} · ${p.model} · ${p.webgl_renderer || "—"}`),
+        ipIntel ? [
+          h("dt", {}, "IP Pública / Operador"),
+          h("dd", {}, `${ipIntel.ip} · ${ipIntel.isp || "—"} (${[ipIntel.city, ipIntel.country].filter(Boolean).join(", ")})`),
+        ] : null,
+        h("dt", {}, "Exposición WebRTC"), h("dd", {}, lastSnap.webrtc.leak ? lastSnap.webrtc.candidates.join(", ") : "Sin exposición")),
+
+      detections.length
+        ? h("div", { class: "stack-sm" },
+            h("strong", {}, `Alertas técnicas activas (${detections.length}):`),
+            ...detections.map((d) => h("div", { class: "finding" },
+              h("div", { class: "row" }, h("strong", { class: "grow" }, d.rule), seal(d.technique, "mute"), seal(d.severity, d.severity === "critical" || d.severity === "high" ? "bad" : "warn")),
+              h("p", { class: "muted" }, d.detail))))
+        : h("p", {}, seal("Sin anomalías críticas detectadas", "ok")),
+
+      h("div", { class: "mtd-filter-bar" },
+        apkLiveIn,
+        h("button", { type: "button", class: "btn small", onclick: () => apkLiveIn.click() }, "Escanear APK sospechoso"),
+        apkLiveMsg),
+
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "btn small primary", onclick: () => sendHeartbeat("envío manual") }, "Actualizar ahora"),
+        h("button", { type: "button", class: "btn small danger", onclick: unlinkNow }, "Desvincular este dispositivo")))));
+  };
+
+  drawCard();
+  liveInterval = setInterval(() => sendHeartbeat("heartbeat"), 10_000);
+  document.addEventListener("visibilitychange", () => sendHeartbeat("cambio de foco"));
+  window.addEventListener("online", () => sendHeartbeat("red reconectada"));
+  if (navigator.connection?.addEventListener) {
+    navigator.connection.addEventListener("change", () => sendHeartbeat("cambio de red"));
+  }
+}
+
+async function init() {
+  // Si el dispositivo ya fue autorizado previamente en este navegador (y no hay un token nuevo distinto), reconectar automáticamente
+  const saved = loadSavedSession();
+  if (saved && (!urlToken || saved.enrolledWithToken === urlToken)) {
+    root.replaceChildren(panel("Reconectando dispositivo vinculado…", h("div", { class: "body" },
+      h("p", { class: "muted" }, `Restaurando conexión permanente con ${saved.organization} (${saved.deviceId.slice(0, 8)}…)…`))));
+    const snap = await collectFullWebSnapshot({ includeGeo: !!saved.includeGeo });
+    const { res, data } = await signedDevicePost("/api/ingest/device", saved, {
+      schema_version: "1.1.0",
+      device_id: saved.deviceId,
+      telemetry_source: "web_triage",
+      timestamp_utc: new Date().toISOString(),
+      telemetry_type: "snapshot",
+      posture: snap.posture,
+      network_context: snap.network_context,
+      events: snap.events,
+    });
+    if (res.ok) {
+      startLiveConnectedView(saved, data, snap);
+      return;
+    }
+    clearSavedSession();
+  }
+
+  if (!urlToken) {
+    root.replaceChildren(panel("Sin sesión vinculada", h("div", { class: "body stack" },
+      h("p", { class: "err" }, "Este navegador no tiene un vínculo activo y falta ?token=… en el enlace. Genera un enlace de Triaje Web desde Defensa Móvil."))));
     return;
   }
 
   const consent = h("input", { type: "checkbox", required: true });
-  const labelIn = h("input", { type: "text", placeholder: "Ej. Mi teléfono corporativo (opcional)" });
-  const geoCb = h("input", { type: "checkbox" });
+  const labelIn = h("input", { type: "text", placeholder: "Ej. Celular de Hamilton / Xiaomi 13 Pro" });
+  const geoCb = h("input", { type: "checkbox", checked: true });
   const apkIn = h("input", { type: "file", accept: ".apk", class: "sr-hide" });
   const apkBtn = h("button", { type: "button", class: "btn small", onclick: () => apkIn.click() }, "Seleccionar archivo .apk");
-  const apkInfo = h("p", { class: "hint" }, "Opcional: analiza un .apk sospechoso en memoria (SHA-256 y permisos) sin subirlo al servidor.");
+  const apkInfo = h("p", { class: "hint" }, "Opcional: analiza un .apk sospechoso en memoria (SHA-256 y permisos de espionaje) sin subirlo.");
   let apkMeta = null;
 
   apkIn.addEventListener("change", async () => {
     const f = apkIn.files?.[0];
     if (!f) { apkMeta = null; return; }
-    apkInfo.textContent = "Calculando SHA-256 e inspeccionando APK localmente…";
+    apkInfo.textContent = "Calculando SHA-256 e inspeccionando permisos del APK…";
     apkMeta = await analyzeApkLocally(f);
-    apkInfo.textContent = `✓ ${apkMeta.fileName} (${Math.round(apkMeta.sizeBytes / 1024)} KB) · SHA-256: ${apkMeta.sha256.slice(0, 16)}… · Permisos sensibles: ${apkMeta.dangerousPermissions.join(", ") || "ninguno detectado"}`;
+    apkInfo.textContent = `✓ ${apkMeta.fileName} (${Math.round(apkMeta.sizeBytes / 1024)} KB) · Permisos críticos: ${apkMeta.dangerousPermissions.join(", ") || "ninguno"}`;
   });
 
   const out = h("div", { class: "stack" });
-  const btn = h("button", { type: "submit", class: "btn primary full" }, "Ejecutar verificación de postura");
+  const btn = h("button", { type: "submit", class: "btn primary full" }, "Autorizar y vincular en tiempo real");
 
   const checklistBox = h("div", { class: "wizard-checklist" },
-    h("label", {}, geoCb, h("span", {}, "Incluir ubicación aproximada (opcional, pedirá permiso del navegador)")),
-    h("label", {}, consent, h("span", {}, "Autorizo enviar estos metadatos técnicos de postura al equipo de seguridad.")));
+    h("label", {}, geoCb, h("span", {}, "Incluir monitoreo de ubicación aproximada (pedirá permiso del navegador)")),
+    h("label", {}, consent, h("span", {}, "Autorizo vincular este dispositivo para reportar telemetría técnica continua hasta que lo desvincule.")));
 
   const formEl = h("form", { class: "body stack", onsubmit: async (e) => {
     e.preventDefault();
     if (!consent.checked) return;
     btn.disabled = true;
 
-    const progressList = h("ul", { class: "triage-steps" });
-    const addStep = (txt) => progressList.append(h("li", {}, txt));
-    out.replaceChildren(panel("Verificando postura de seguridad…", h("div", { class: "body stack" }, progressList)));
-    out.scrollIntoView({ behavior: "smooth", block: "start" });
+    out.replaceChildren(panel("Vinculando dispositivo y recolectando telemetría…", h("div", { class: "body" },
+      h("p", { class: "muted" }, "Verificando hardware, batería, red, WebRTC y permisos pasivos…"))));
 
     try {
-      addStep("✓ Privacidad Zero-Content activa (0 mensajes, 0 fotos, 0 llamadas leídas).");
-
-      let hints = {};
-      if (navigator.userAgentData?.getHighEntropyValues) {
-        try { hints = await navigator.userAgentData.getHighEntropyValues(["platformVersion", "model", "architecture", "fullVersionList"]); } catch {}
-      }
-      const cpuCores = typeof navigator.hardwareConcurrency === "number" ? navigator.hardwareConcurrency : undefined;
-      const memoryGb = typeof navigator.deviceMemory === "number" ? navigator.deviceMemory : undefined;
-      const screenRes = window.screen ? `${window.screen.width}x${window.screen.height} (@${Math.round((window.devicePixelRatio || 1) * 10) / 10}x)` : undefined;
-      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-      const language = navigator.language || undefined;
-      const connType = navigator.connection?.effectiveType ? String(navigator.connection.effectiveType).toUpperCase() : undefined;
-
-      addStep(`✓ Hardware y sistema: ${hints.platformVersion || navigator.platform || "—"} · ${hints.model || "Dispositivo web"}${cpuCores ? ` · ${cpuCores} núcleos` : ""}${memoryGb ? ` · ~${memoryGb} GB RAM` : ""}.`);
-
-      let tee = undefined;
-      if (window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) {
-        try { tee = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch {}
-      }
-      addStep(`✓ Bloqueo biométrico / Hardware TEE: ${tee === true ? "Verificado y activo" : tee === false ? "No detectado" : "No disponible en este navegador"}.`);
-
-      const webgl = getWebGlRenderer();
-      const emulator = /swiftshader|llvmpipe|emulator|genymotion/i.test(webgl);
-      addStep(`✓ Integridad gráfica (WebGL): ${emulator ? "Posible emulador detectado" : "Hardware físico normal"}.`);
-
-      const [webrtc, rttMs, browserPerms] = await Promise.all([detectWebRtcLeak(), measureHttpsRtt(), queryBrowserPermissionsPassive()]);
-      addStep(`✓ Sonda de red WebRTC y latencia TLS: ${webrtc.leak ? `${webrtc.candidates.length} IP(s) visibles` : "sin exposición"}${rttMs ? ` · RTT HTTPS ${rttMs} ms` : ""}.`);
-      addStep(`✓ Auditoría pasiva de permisos de sensores (sin encender cámara/mic): Cámara=${browserPerms.camera || "protegida"}, Micrófono=${browserPerms.microphone || "protegido"}.`);
-
-      let geo = undefined;
-      if (geoCb.checked && navigator.geolocation) {
-        geo = await new Promise((resolve) => {
-          navigator.geolocation.getCurrentPosition(
-            (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy_m: Math.round(p.coords.accuracy) }),
-            () => resolve(undefined),
-            { timeout: 5000 },
-          );
-        });
-        addStep(geo ? `✓ Ubicación autorizada registrada (±${geo.accuracy_m}m).` : "• Ubicación no compartida o denegada por el usuario.");
-      }
-
-      const events = [];
-      if (apkMeta) {
-        events.push({
-          category: "package_audit",
-          action: "local_apk_triage",
-          package_name: apkMeta.fileName,
-          apk_sha256: apkMeta.sha256,
-          installer: "unknown_sideload",
-          dangerous_permissions: apkMeta.dangerousPermissions,
-        });
-        addStep(`✓ APK analizado localmente en memoria: ${apkMeta.fileName}.`);
-      }
-
-      const posture = {
-        os_version: hints.platformVersion || navigator.platform || "unknown",
-        model: hints.model || navigator.userAgent.slice(0, 80),
-        architecture: hints.architecture || "",
-        hardware_backed_keystore: tee,
-        webgl_renderer: webgl.slice(0, 200),
-        emulator_suspected: emulator,
-        cpu_cores: cpuCores,
-        memory_gb: memoryGb,
-        screen_res: screenRes,
-        timezone,
-        language,
-        connection_type: connType,
-        rtt_ms: rttMs,
-        browser_permissions: Object.keys(browserPerms).length ? browserPerms : undefined,
-      };
-
+      const snap = await collectFullWebSnapshot({ includeGeo: geoCb.checked, apkMeta });
       const res = await fetch("/api/mobile/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          token,
+          token: urlToken,
           label: labelIn.value.trim() || undefined,
-          posture,
-          network_context: {
-            webrtc_leak_detected: webrtc.leak,
-            webrtc_candidates: webrtc.candidates,
-            authorized_geo: geo,
-          },
-          events,
+          posture: snap.posture,
+          network_context: snap.network_context,
+          events: snap.events,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Error al enviar el triaje.");
+      if (!res.ok) throw new Error(data.message || "Error al vincular el dispositivo.");
 
-      const assessment = computeClientScore({ tee, emulator, webrtcLeak: webrtc.leak, detections: data.detections });
-      const recommendations = [
-        tee === false ? "Activa bloqueo con huella, rostro o PIN en los ajustes de seguridad del equipo." : null,
-        webrtc.leak ? "WebRTC expuso tu IP de conexión. Si navegas sin VPN es normal (es la IP de tu operador); si usas VPN, activa protección contra fugas WebRTC." : null,
-        apkMeta?.dangerousPermissions?.length ? `El APK ${apkMeta.fileName} solicita permisos de alto riesgo (${apkMeta.dangerousPermissions.join(", ")}). No lo instales si proviene de WhatsApp/SMS o enlaces externos.` : null,
-        "Mantén desactivada la instalación de apps de orígenes desconocidos y configura DNS Privado (p. ej. dns.quad9.net) en Ajustes → Red.",
-      ].filter(Boolean);
-
-      const summaryText = [
-        `Triaje Móvil · ${data.organization} (${data.deviceId})`,
-        `Puntaje: ${assessment.score}/100 (${assessment.label})`,
-        `SO/Modelo: ${posture.os_version} · ${posture.model} (${posture.architecture || "—"})`,
-        `Hardware: ${cpuCores ? `${cpuCores} núcleos` : "—"} · ${memoryGb ? `~${memoryGb} GB RAM` : "—"} · ${screenRes || "—"}`,
-        `TEE/Biometría: ${tee === true ? "Sí" : tee === false ? "No" : "No disponible"}`,
-        `WebRTC: ${webrtc.leak ? `IPs visibles (${webrtc.candidates.join(", ")})` : "Sin exposición"}`,
-        data.ipIntel ? `Red: ${data.ipIntel.ip} · ${data.ipIntel.isp || "—"} (${[data.ipIntel.city, data.ipIntel.country].filter(Boolean).join(", ")})` : null,
-        apkMeta ? `APK: ${apkMeta.fileName} · SHA-256: ${apkMeta.sha256}` : null,
-        `Alertas: ${(data.detections ?? []).length ? data.detections.map((d) => `${d.technique} ${d.rule}`).join("; ") : "Ninguna"}`,
-      ].filter(Boolean).join("\n");
-
-      out.replaceChildren(panel(`Diagnóstico completado · ${assessment.score}/100`, h("div", { class: "body stack" },
-        h("div", { class: "score-hero" },
-          renderScoreRing(assessment.score, assessment.tone),
-          h("div", { class: "stack-xs" },
-            h("div", { class: "row" }, seal(assessment.label, assessment.tone), seal("Enviado a consola", "ok")),
-            h("p", { class: "muted" }, `Recibido por el equipo de seguridad de ${data.organization}. Solo se enviaron metadatos técnicos.`))),
-        h("div", { class: "mtd-kpis" },
-          h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Hardware"), h("strong", { class: "k-val" }, cpuCores ? `${cpuCores} núcleos` : "Físico"), h("span", { class: "k-sub" }, memoryGb ? `~${memoryGb} GB RAM` : (screenRes || "—"))),
-          h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "Red / Latencia"), h("strong", { class: "k-val" }, connType || "HTTPS"), h("span", { class: "k-sub" }, rttMs ? `${rttMs} ms TLS` : (timezone || "—"))),
-          h("div", { class: "mtd-kpi" }, h("span", { class: "k-label" }, "TEE / Biometría"), h("strong", { class: "k-val" }, tee === true ? "Activo" : tee === false ? "Ausente" : "N/D"), h("span", { class: "k-sub" }, emulator ? "Emulador" : "GPU Física"))),
-        h("div", { class: "stack" }, h("strong", {}, "Comprobaciones realizadas"), progressList),
-        h("dl", { class: "facts" },
-          h("dt", {}, "SO / Modelo"), h("dd", {}, `${posture.os_version} · ${posture.model}${posture.architecture ? ` (${posture.architecture})` : ""}`),
-          h("dt", {}, "Permisos de Cámara / Mic"), h("dd", {}, `Cámara: ${browserPerms.camera || "bloqueada/prompt"} · Micrófono: ${browserPerms.microphone || "bloqueado/prompt"}`),
-          h("dt", {}, "Pantalla / Zona horaria"), h("dd", {}, `${screenRes || "—"} · ${timezone || "—"} (${language || "—"})`),
-          h("dt", {}, "Exposición WebRTC"), h("dd", {},
-            webrtc.leak ? seal(`${webrtc.candidates.length} IP(s) visibles`, "warn") : seal("Sin exposición", "ok"),
-            webrtc.leak ? h("div", { class: "mono muted triage-sub" }, webrtc.candidates.join(", ")) : null),
-          data.ipIntel ? [
-            h("dt", {}, "Red / Operador (IP)"),
-            h("dd", {}, `${data.ipIntel.ip}${data.ipIntel.isp ? ` · ${data.ipIntel.isp}` : ""}${data.ipIntel.city || data.ipIntel.country ? ` (${[data.ipIntel.city, data.ipIntel.country].filter(Boolean).join(", ")})` : ""}`),
-            data.ipIntel.reputation ? [h("dt", {}, "Reputación IP"), h("dd", {}, seal(data.ipIntel.reputation === "clean" ? "Limpia" : String(data.ipIntel.reputation), data.ipIntel.reputation === "malicious" ? "bad" : data.ipIntel.reputation === "suspicious" ? "warn" : "ok"))] : null,
-          ] : null,
-          geo ? [h("dt", {}, "Ubicación autorizada"), h("dd", {}, `${geo.lat.toFixed(4)}, ${geo.lon.toFixed(4)} (±${geo.accuracy_m}m)`)] : null,
-          apkMeta ? [h("dt", {}, "APK analizado"), h("dd", { class: "mono" }, `${apkMeta.fileName} · SHA-256 ${apkMeta.sha256.slice(0, 16)}…`)] : null),
-        data.detections?.length
-          ? h("div", { class: "stack" },
-              h("strong", {}, `Alertas técnicas detectadas (${data.detections.length}):`),
-              ...data.detections.map((d) => h("div", { class: "finding" },
-                h("div", { class: "row" }, h("strong", { class: "grow" }, d.rule), seal(d.technique, "mute"), seal(d.severity, d.severity === "critical" || d.severity === "high" ? "bad" : "warn")),
-                h("p", { class: "muted" }, d.detail))))
-          : h("p", {}, seal("Sin anomalías críticas detectadas", "ok")),
-        h("div", { class: "stack" },
-          h("strong", {}, "Qué hacer / Recomendaciones:"),
-          h("ul", {}, recommendations.map((r) => h("li", {}, r)))),
-        h("div", {}, h("button", { type: "button", class: "btn small", onclick: () => copyText(summaryText, "Resumen copiado.") }, "Copiar resumen completo")))));
-      out.scrollIntoView({ behavior: "smooth", block: "start" });
+      const session = {
+        deviceId: data.deviceId,
+        deviceToken: data.deviceToken,
+        hmacSecret: data.hmacSecret,
+        organization: data.organization,
+        label: data.label,
+        includeGeo: geoCb.checked,
+        enrolledWithToken: urlToken,
+      };
+      saveSession(session);
+      startLiveConnectedView(session, data, snap, apkMeta);
     } catch (ex) {
-      out.replaceChildren(panel("Error en la verificación", h("div", { class: "body" }, h("p", { class: "err" }, ex.message))));
-    } finally { btn.disabled = false; }
+      out.replaceChildren(panel("Error al vincular", h("div", { class: "body" }, h("p", { class: "err" }, ex.message))));
+      btn.disabled = false;
+    }
   } },
-    h("h1", { class: "triage-title" }, "Verificación de Postura Móvil"),
-    h("p", { class: "muted" }, "Analiza únicamente metadatos técnicos del navegador y del sistema. Nunca lee mensajes SMS, llamadas, fotos ni archivos personales."),
-    h("div", { class: "field" }, h("label", {}, "Identificador del equipo (opcional)"), labelIn),
+    h("h1", { class: "triage-title" }, "Vinculación y Postura Móvil en Vivo"),
+    h("p", { class: "muted" }, "Al autorizar, el dispositivo quedará conectado en tiempo real a la consola de seguridad hasta que decidas desvincularlo (Política Zero-Content: nunca lee mensajes, llamadas ni fotos)."),
+    h("div", { class: "field" }, h("label", {}, "Nombre del dispositivo (opcional)"), labelIn),
     h("div", { class: "field" }, h("label", {}, "Analizar APK sospechoso localmente (opcional)"), h("div", { class: "row" }, apkIn, apkBtn), apkInfo),
     checklistBox,
     btn);
@@ -322,4 +567,4 @@ function render() {
   root.replaceChildren(h("div", { class: "panel" }, formEl), out);
 }
 
-render();
+init();

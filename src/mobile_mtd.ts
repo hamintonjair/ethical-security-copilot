@@ -69,6 +69,16 @@ export const MobileTelemetryIn = z.object({
     camera_active_now: z.boolean().optional(),
     mic_active_now: z.boolean().optional(),
     browser_permissions: z.record(z.string(), z.string().max(32)).optional(),
+    battery_pct: z.number().min(0).max(100).optional(),
+    battery_charging: z.boolean().optional(),
+    storage_used_gb: z.number().min(0).max(100_000).optional(),
+    storage_quota_gb: z.number().min(0).max(100_000).optional(),
+    downlink_mbps: z.number().min(0).max(100_000).optional(),
+    screen_orientation: z.string().max(40).optional(),
+    cameras_count: z.number().int().min(0).max(32).optional(),
+    microphones_count: z.number().int().min(0).max(32).optional(),
+    foreground_app: z.string().max(160).optional(),
+    open_apps_count: z.number().int().min(0).max(10_000).optional(),
   }).default({}),
   network_context: z.object({
     public_ip: z.string().max(80).optional(),
@@ -97,6 +107,10 @@ export const DeviceCommandAckIn = z.object({
   command_id: z.string().uuid(),
   status: z.enum(["done", "failed", "unsupported"]).default("done"),
   result: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const DeviceUnlinkIn = z.object({
+  device_id: z.string().trim().min(3).max(120),
 });
 
 export interface MobileBaseline {
@@ -475,6 +489,28 @@ export async function ackMobileCommand(
   return { ok: true, id: rows[0].id as string, status: rows[0].status as string };
 }
 
+export async function unlinkDeviceSelf(
+  store: Store,
+  opts: { bearerToken: string; timestamp: string; signature: string; rawBody: string; payload: z.infer<typeof DeviceUnlinkIn> },
+): Promise<{ ok: true } | { ok: false; status: number; code: string; message: string }> {
+  const auth = await verifyDeviceHmac(store, {
+    deviceId: opts.payload.device_id,
+    bearerToken: opts.bearerToken,
+    timestamp: opts.timestamp,
+    signature: opts.signature,
+    rawBody: opts.rawBody,
+  });
+  if (!auth.ok) return auth;
+  await store.db.query("delete from public.mobile_devices where id=$1", [auth.dev.id]);
+  await store.audit({
+    actor: auth.dev.id,
+    role: "agent",
+    action: "mobile:device_self_unlinked",
+    payload: { deviceId: auth.dev.id, organization: auth.dev.organization, label: auth.dev.label },
+  });
+  return { ok: true };
+}
+
 export async function submitWebTriage(
   store: Store,
   token: string,
@@ -501,7 +537,14 @@ export async function submitWebTriage(
     telemetry_type: "baseline",
   });
   const res = await recordTelemetry(store, dev, parsed);
-  return { deviceId, organization: tok.organization as string, ...res };
+  return {
+    deviceId,
+    deviceToken,
+    hmacSecret,
+    label: (payloadInput.label || tok.label) as string,
+    organization: tok.organization as string,
+    ...res,
+  };
 }
 
 const isPrivateOrCgnat = (ip: string) =>

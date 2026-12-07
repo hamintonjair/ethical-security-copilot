@@ -6,4 +6,5 @@ node_modules/
 *.tar.gz
 dist/
 esc-mobile-device.json
+esc-adb-device.json
 device.json
